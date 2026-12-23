@@ -1,0 +1,14 @@
+---
+driver:
+  name: podman
+
+platforms:
+  - name: molecule-init
+    image: "docker.io/library/debian:trixie"
+    pre_build_image: false
+    network: "${MP_NETWORK:-slirp4netns}"
+    security_opts:
+      - "apparmor=unconfined"
+    capabilities:
+      - SYS_ADMIN # prepare mounts a small tmpfs on /boot
+    command: "sleep infinity"

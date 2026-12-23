@@ -1,0 +1,40 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - vars/common.yml
+  pre_tasks:
+    # The container reports the host's kernel; pretend one of the dummies runs.
+    - name: Fake the running kernel
+      ansible.builtin.set_fact:
+        ansible_kernel: "{{ molecule_init_bpo_running }}-amd64"
+        cacheable: true
+      changed_when: false
+
+    - name: Check that the faked kernel is what the role will see
+      ansible.builtin.assert:
+        that: ansible_facts['kernel'] == molecule_init_bpo_running ~ '-amd64'
+        quiet: true
+  tasks:
+    - name: Apply the apt area of init
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        ansible_user: root
+        init_flow_control_grub: false
+        init_flow_control_dns: false
+        init_flow_control_users: false
+        init_flow_control_time: false
+        init_flow_control_kernel: false
+        init_flow_control_sysctl: false
+        init_flow_control_hosts: false
+        init_flow_control_ssh: false
+        init_flow_control_mount: false
+        init_flow_control_s3: false
+        init_flow_control_logs: false
+        init_apt_upgrade: true
+        init_packages_extra:
+          - "linux-image-{{ molecule_init_bpo_incoming }}-amd64"
+          - "linux-headers-{{ molecule_init_bpo_incoming }}-amd64"
+          - "linux-image-{{ molecule_init_bpo_held }}-amd64"

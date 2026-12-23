@@ -105,10 +105,24 @@
     _init_packages: "{{ _init_packages + ['google-cloud-sdk'] }}"
   when: init_apt_google_cloud_sdk_enable | bool
 
+- name: init | apt | update cache
+  ansible.builtin.apt:
+    update_cache: true
+  changed_when: false
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# A full /boot would fail the install below, and the cleanup after it never runs.
+- name: init | apt | make room in /boot for new kernels
+  ansible.builtin.include_tasks:
+    file: apt-cleanup.yml
+    apply:
+      tags: ['init', 'init-apt', 'init-apt-cleanup']
+  when: init_apt_kernel_cleanup | bool
+
 - name: init | apt | install packages
   ansible.builtin.apt:
     name: "{{ _init_packages + init_packages_extra }}"
-    update_cache: true
+    update_cache: false
     install_recommends: false
     force_apt_get: true
   register: _init_apt_install_packages_register

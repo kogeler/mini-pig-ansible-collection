@@ -1,0 +1,14 @@
+---
+dependency:
+  name: galaxy
+
+driver:
+  name: podman
+
+verifier:
+  name: ansible
+
+provisioner:
+  name: ansible
+  options:
+    D: true

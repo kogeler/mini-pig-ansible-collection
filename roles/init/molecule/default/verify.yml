@@ -1,0 +1,66 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - vars/common.yml
+    - ../../vars/main.yml
+  tasks:
+    - name: Gather installed packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: List kernel images in /boot
+      ansible.builtin.find:
+        paths: /boot
+        patterns: "vmlinuz-*"
+      register: _boot
+
+    - name: Check that /boot holds exactly the kernels worth keeping
+      ansible.builtin.assert:
+        that: _found == _wanted
+        fail_msg: "/boot has {{ _found }}, expected {{ _wanted }}"
+      vars:
+        _found: "{{ _boot.files | map(attribute='path') | map('basename') | sort }}"
+        _wanted: >-
+          {{ molecule_init_expected | map('regex_replace', '^.*linux-image-(.*)$', 'vmlinuz-\1-amd64') | sort }}
+
+    - name: Check that purged kernels left no package behind
+      ansible.builtin.assert:
+        that:
+          - _installed | select('search', 'linux-image-[0-9]') | sort == _images | sort
+          - _orphans == []
+        fail_msg: "Installed: {{ _installed }}; orphans: {{ _orphans }}"
+      vars:
+        _images: "{{ molecule_init_expected | map('regex_replace', '$', '-amd64') | list }}"
+        _installed: "{{ ansible_facts.packages.keys() | select('match', '^(acme-)?linux-.*[0-9]+[.][0-9]+[.][0-9]+') | list }}"
+        _abis: "{{ molecule_init_expected | map('regex_replace', '^.*linux-image-([^-]*).*$', '\\1') | map('regex_escape') | join('|') }}"
+        _orphans: "{{ _installed | reject('search', '-(' ~ _abis ~ ')(-|$)') | list }}"
+
+    - name: Check that the distro metapackage survived and was upgraded
+      ansible.builtin.assert:
+        that: ansible_facts.packages['linux-image-amd64'][0].version == '90.12.122-1'
+
+    - name: Check that the package sets were applied
+      ansible.builtin.assert:
+        that:
+          - _init_packages | difference(ansible_facts.packages.keys()) == []
+          - _init_packages_remove | intersect(ansible_facts.packages.keys()) == []
+
+    - name: Read the effective APT configuration
+      ansible.builtin.command: apt-config dump APT::Periodic::Unattended-Upgrade
+      register: _periodic
+      changed_when: false
+
+    - name: Read the package sources APT uses
+      ansible.builtin.command: apt-cache policy
+      register: _policy
+      changed_when: false
+
+    - name: Check unattended upgrades and package sources
+      ansible.builtin.assert:
+        that:
+          - "'Unattended-Upgrade \"0\"' in _periodic.stdout"
+          - _policy.stdout is search('n=trixie-backports')
+          - _policy.stdout is search('n=trixie-security')
+          - _policy.stdout is search('c=non-free-firmware')

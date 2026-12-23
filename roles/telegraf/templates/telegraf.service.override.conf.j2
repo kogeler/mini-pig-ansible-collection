@@ -1,0 +1,8 @@
+# Managed by Ansible
+[Service]
+# inputs.ping (native) needs raw sockets
+AmbientCapabilities=CAP_NET_RAW
+{% if telegraf_debug_enable | bool %}
+ExecStart=
+ExecStart=/usr/bin/telegraf $TELEGRAF_OPTS --test
+{% endif %}

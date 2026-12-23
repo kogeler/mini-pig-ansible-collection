@@ -2,76 +2,102 @@
 # Copyright © 2026 kogeler
 # SPDX-License-Identifier: Apache-2.0
 
-# Old-kernel cleanup: keep only the N newest patch versions of each minor
-# (X.Y) line plus the running kernel; purge every other versioned kernel
-# package (image/headers/kbuild/modules). Matches by the version embedded in
-# the package name, so it covers stock, backports and metapackage-tracked
-# kernels alike. Version-less metapackages (linux-image-amd64) never match.
-# Gated as a whole from main.yml on init_apt_kernel_cleanup.
+# Old-kernel cleanup: keep the N newest kernels of every origin (distro,
+# backports, each third-party repo) and purge the rest. Runs before the package
+# install, to make room in /boot, and again after the upgrade. See AGENTS.md.
+# Gated by the callers on init_apt_kernel_cleanup.
 - name: init | apt-cleanup | gather package facts
   ansible.builtin.package_facts:
     manager: apt
 
-- name: init | apt-cleanup | list installed kernel-versioned packages
+- name: init | apt-cleanup | list kernel packages, installed and requested
   ansible.builtin.set_fact:
+    # Images last: they win when the maps below are built.
     _init_kernel_pkgs: >-
-      {{ ansible_facts.packages.keys()
-         | select('match', '^linux-(image|headers|modules|kbuild|compiler)-.*[0-9]+\.[0-9]+\.[0-9]+')
-         | list }}
+      {{ (_all | reject('search', 'linux-image-') | list) + (_all | select('search', 'linux-image-') | list) }}
+    _init_kernel_requested_pkgs: >-
+      {{ (_init_packages + init_packages_extra)
+         | map('regex_replace', '=.*$', '')
+         | select('match', '^' ~ _init_kernel_pkg_regex ~ '$') | unique | list }}
+  vars:
+    _all: "{{ ansible_facts.packages.keys() | select('match', '^' ~ _init_kernel_pkg_regex ~ '$') | sort }}"
 
-- name: init | apt-cleanup | derive running and installed kernel versions
+# Dependencies and not-yet-installed versions are not in package_facts.
+- name: init | apt-cleanup | read dependencies of installed linux packages
+  ansible.builtin.command:
+    argv: ["dpkg-query", "-W", "-f=${db:Status-Abbrev}|${Package}|${Depends}\n", "*linux-*"]
+  register: _init_kernel_depends_register
+  changed_when: false
+  check_mode: false
+  failed_when: _init_kernel_depends_register.rc not in [0, 1] # 1 = no match
+
+- name: init | apt-cleanup | look up requested kernels that are not installed yet
+  ansible.builtin.command:
+    argv: "{{ ['apt-cache', 'show', '--no-all-versions'] + _missing }}"
+  register: _init_kernel_incoming_register
+  changed_when: false
+  check_mode: false
+  failed_when: false # an unknown package is reported by the install task
+  when: _missing | length > 0
+  vars:
+    _missing: "{{ _init_kernel_requested_pkgs | difference(_init_kernel_pkgs) }}"
+
+- name: init | apt-cleanup | map kernels to their packages and origins
   ansible.builtin.set_fact:
-    _init_kernel_running_ver: >-
-      {{ ansible_facts['kernel']
-         | regex_replace('^([0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?).*$', '\1') }}
-    _init_kernel_minors: >-
-      {{ _init_kernel_pkgs
-         | map('regex_replace', '^.*?([0-9]+\.[0-9]+)\.[0-9]+.*$', '\1')
-         | unique | list }}
-    _init_kernel_vers: >-
-      {{ _init_kernel_pkgs
-         | map('regex_replace', '^.*?([0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?).*$', '\1')
-         | unique | list }}
+    _init_kernel_pkg_vers: "{{ dict(_init_kernel_pkgs | zip(_init_kernel_pkgs | map('regex_replace', _ver_re, '\\1'))) }}"
+    # Origin = first word of the package version: "" distro, "bpo", "dkc", ...
+    _init_kernel_origins: >-
+      {{ dict((_names | map('regex_replace', _ver_re, '\1'))
+              | zip(_versions
+                    | map('regex_replace', '\+b[0-9]+$|[+~]deb[0-9]+(u[0-9]+)?', '')
+                    | map('regex_replace', '^[^a-z]*([a-z]*).*$', '\1'))) }}
+    # Never purged: the running kernel, requested ones, and whatever installed
+    # metapackages (linux-image-amd64) depend on - purging those drops them too.
+    _init_kernel_keep_vers: >-
+      {{ ([ansible_facts['kernel']] + _init_kernel_requested_pkgs + _meta_depends)
+         | map('regex_replace', _ver_re, '\1') | unique | list }}
+  vars:
+    _ver_re: "^.*?({{ _init_kernel_ver_regex }}).*$"
+    _incoming: "{{ _init_kernel_incoming_register.stdout | default('') }}"
+    _names: "{{ (_incoming | regex_findall('(?m)^Package: (\\S+)')) + _init_kernel_pkgs }}"
+    _versions: >-
+      {{ (_incoming | regex_findall('(?m)^Version: (\S+)'))
+         + (_init_kernel_pkgs | map('extract', ansible_facts.packages) | map('first') | map(attribute='version') | list) }}
+    _meta_depends: >-
+      {{ _init_kernel_depends_register.stdout_lines
+         | select('match', '^.i')
+         | reject('match', '^[^|]*\|' ~ _init_kernel_pkg_regex ~ '\|')
+         | join('\n') | regex_findall(_init_kernel_pkg_regex) }}
 
-- name: init | apt-cleanup | select kernel versions to keep (N newest per minor)
+- name: init | apt-cleanup | keep the newest kernels of each origin
   ansible.builtin.set_fact:
     _init_kernel_keep_vers: >-
-      {{ (_init_kernel_keep_vers | default([])) +
-         (_init_kernel_vers
-          | select('match', '^' ~ (item | regex_escape) ~ '\.')
-          | community.general.version_sort | reverse | list)[:init_apt_kernel_versions_keep | int] }}
-  loop: "{{ _init_kernel_minors }}"
+      {{ _init_kernel_keep_vers
+         + (_init_kernel_origins | dict2items | selectattr('value', 'equalto', item) | map(attribute='key')
+            | community.general.version_sort | reverse | list)[:init_apt_kernel_versions_keep | int] }}
+  loop: "{{ _init_kernel_origins.values() | unique }}"
+  loop_control:
+    label: "{{ item | default('distro', true) }}"
 
-- name: init | apt-cleanup | compute old kernel versions to purge
-  ansible.builtin.set_fact:
-    _init_kernel_remove_vers: >-
-      {{ _init_kernel_vers
-         | difference((_init_kernel_keep_vers | default([])) + [_init_kernel_running_ver])
-         | list }}
-
-- name: init | apt-cleanup | resolve old kernel package names
+- name: init | apt-cleanup | compute old kernel packages to purge
   ansible.builtin.set_fact:
     _init_kernel_remove_pkgs: >-
-      {{ _init_kernel_pkgs
-         | select('match', '^.*?(' ~ (_init_kernel_remove_vers | map('regex_escape') | join('|')) ~ ')([^0-9]|$)')
-         | list }}
-  when: _init_kernel_remove_vers | length > 0
+      {{ _init_kernel_pkg_vers | dict2items | rejectattr('value', 'in', _init_kernel_keep_vers)
+         | map(attribute='key') | list }}
 
 # Safety net: the running kernel is already force-kept above, so it must never
 # reach the purge set. Fail loudly before any apt action if it somehow did.
 - name: init | apt-cleanup | guard - never purge the running kernel
   ansible.builtin.assert:
     that:
-      - _init_kernel_running_ver not in _init_kernel_remove_vers
       - >-
-        _init_kernel_remove_pkgs | default([])
+        _init_kernel_remove_pkgs
         | select('search', (ansible_facts['kernel'] | regex_escape)) | list | length == 0
     fail_msg: >-
       Refusing to remove old kernels: the computed purge set targets the
       running kernel ({{ ansible_facts['kernel'] }}). Aborting before any
       package is removed.
     quiet: true
-  when: _init_kernel_remove_vers | length > 0
 
 - name: init | apt-cleanup | purge old kernel packages
   ansible.builtin.apt:
@@ -81,4 +107,4 @@
     autoremove: true
     update_cache: false
     force_apt_get: true
-  when: _init_kernel_remove_pkgs | default([]) | length > 0
+  when: _init_kernel_remove_pkgs | length > 0

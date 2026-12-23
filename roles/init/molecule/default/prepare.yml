@@ -1,0 +1,58 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - vars/common.yml
+  tasks:
+    # A real size limit: the twelve 4 MiB kernels below fit, one more does not.
+    - name: Mount a small /boot
+      ansible.posix.mount:
+        path: /boot
+        src: tmpfs
+        fstype: tmpfs
+        opts: "size=50m"
+        state: ephemeral
+
+    - name: Build the dummy kernel repository
+      ansible.builtin.script:
+        cmd: >-
+          files/make_repo.py /srv/kernels
+          {{ (molecule_init_stock + [molecule_init_stock_upgrade]) | map('regex_replace', '^', 'stock:') | join(' ') }}
+          {{ (molecule_init_bpo + [molecule_init_bpo_incoming]) | map('regex_replace', '^', 'bpo:') | join(' ') }}
+          {{ molecule_init_acme | map('regex_replace', '^', 'acme:') | join(' ') }}
+        executable: python3
+        creates: /srv/kernels/Packages
+
+    - name: Add the dummy kernel repository
+      ansible.builtin.copy:
+        content: "deb [trusted=yes] file:/srv/kernels ./\n"
+        dest: /etc/apt/sources.list.d/molecule-kernels.list
+        mode: "0644"
+
+    # Explicit installs, i.e. marked manual: exactly what pinned names in
+    # init_packages_extra leave behind, and what autoremove never reaps.
+    - name: Install the accumulated kernels
+      ansible.builtin.apt:
+        name: >-
+          {{ ['linux-image-amd64=90.12.117-1']
+             + (_debian | map('regex_replace', '^(.*)$', 'linux-image-\1-amd64') | list)
+             + (_debian | map('regex_replace', '^(.*)$', 'linux-headers-\1-amd64') | list)
+             + (molecule_init_acme | map('regex_replace', '^(.*)$', 'acme-linux-image-\1-amd64') | list) }}
+        update_cache: true
+        install_recommends: false
+      vars:
+        _debian: "{{ molecule_init_stock + molecule_init_bpo }}"
+
+    - name: Install a package the role must remove
+      ansible.builtin.apt:
+        name: chrony
+        install_recommends: false
+
+    - name: Enable unattended upgrades
+      ansible.builtin.copy:
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        mode: "0644"
