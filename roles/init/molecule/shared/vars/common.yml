@@ -1,0 +1,68 @@
+---
+molecule_init_kernel_repo: /srv/molecule-kernels
+
+# Nine 4 MiB kernels fit, a tenth does not: without the cleanup before the
+# package install the role runs out of space.
+molecule_init_boot_size: 38m
+
+molecule_init_running_kernel: "92.1.13+deb13-amd64"
+
+# A new backports kernel and an old one that is still pinned.
+molecule_init_packages_extra:
+  - "linux-image-92.3.4+deb13-amd64"
+  - "linux-image-92.0.13+deb13-amd64"
+
+# Dummy kernels, versioned like the real ones but newer than anything in Debian.
+# `installed`: present before the role runs. `kept`: expected after it.
+molecule_init_kernels:
+  # Distro: the full upgrade pulls in the last one through the metapackage.
+  - image: "linux-image-90.12.107+deb13-amd64"
+    version: "90.12.107-1"
+    installed: true
+    kept: false
+  - image: "linux-image-90.12.117+deb13-amd64"
+    version: "90.12.117-1"
+    metapackage: linux-image-amd64
+    installed: true
+    kept: true
+  - image: "linux-image-90.12.122+deb13-amd64"
+    version: "90.12.122-1"
+    metapackage: linux-image-amd64
+    installed: false
+    kept: true
+
+  # Backports: every kernel is on its own X.Y line.
+  - image: "linux-image-91.18.15+deb13-amd64"
+    version: "91.18.15-1~bpo13+1"
+    installed: true
+    kept: false
+  - image: "linux-image-92.0.13+deb13-amd64"
+    version: "92.0.13-1~bpo13+1"
+    installed: true
+    kept: true
+  - image: "linux-image-92.1.13+deb13-amd64"
+    version: "92.1.13-1~bpo13+1"
+    installed: true
+    kept: true
+  - image: "linux-image-92.2.12+deb13-amd64"
+    version: "92.2.12-1~bpo13+1"
+    installed: true
+    kept: true
+  - image: "linux-image-92.3.4+deb13-amd64"
+    version: "92.3.4-1~bpo13+1"
+    installed: false
+    kept: true
+
+  # Third-party repository with prefixed package names.
+  - image: "acme-linux-image-92.1.7+acme1.r1.g0a1b2c3d4e5f-v3-amd64"
+    version: "92.1.7-1+acme1.1"
+    installed: true
+    kept: false
+  - image: "acme-linux-image-92.2.6+acme1.r2.gb7a44207ef86-v3-amd64"
+    version: "92.2.6-1+acme1.2"
+    installed: true
+    kept: true
+  - image: "acme-linux-image-92.3.10+acme1.r4.g7a44207ef864-v3-amd64"
+    version: "92.3.10-1+acme1.4"
+    installed: true
+    kept: true

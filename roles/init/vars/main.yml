@@ -47,7 +47,11 @@ _init_sysctl_parameters:
   fs.inotify.max_queued_events: 32768
   fs.inotify.max_user_watches: 1013352
 
-# Versioned kernel packages, with an optional vendor prefix (dkc-linux-image-...).
-_init_kernel_pkg_regex: '(?:[a-z0-9]+-)?linux-(?:image|headers|modules|binary|base|kbuild|compiler)-[^ ,|()=]*[0-9]+\.[0-9]+\.[0-9]+[^ ,|()=]*'
-# X.Y.Z plus the ABI part: 6.1.0-47, 6.5.0-0.deb12.4, 7.3.4+deb13, 7.1.7+dkc13.r1.g<id>
-_init_kernel_ver_regex: '[0-9]+\.[0-9]+\.[0-9]+(?:\+[^-]+|-[0-9]+(?:\.deb[0-9.]+)?)?'
+# Versioned kernel packages, optionally with a vendor prefix (dkc-linux-image-*).
+_init_kernel_pkg_regex: '^([a-z0-9]+-)?linux-(image|headers|modules|binary|base|kbuild|compiler)-.*[0-9]+\.[0-9]+\.[0-9]+'
+
+# Kernel version in a package name: 6.1.0-47, 6.5.0-0.deb12.4, 7.3.4+deb13.
+_init_kernel_ver_regex: '^.*?([0-9]+\.[0-9]+\.[0-9]+(\+[^-]+|-[0-9]+(\.deb[0-9.]+)?)?).*$'
+
+# Origin in a package version: the first word that is not debNN, debNNuN or bN.
+_init_kernel_origin_regex: '^(?:[^a-z]|deb[0-9]+(?:u[0-9]+)?|b[0-9])*([a-z]*).*$'

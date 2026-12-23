@@ -10,7 +10,7 @@ BASE_CONFIG := molecule/shared/base.yml
 help:
 	@echo "Molecule wrapper targets for the init role."
 	@echo ""
-	@echo "  default-podman-<action>  apt area: sources, packages, old-kernel cleanup on a full /boot"
+	@echo "  default-podman-<action>  default scenario, podman"
 	@echo ""
 	@echo "Actions: test create converge verify idempotence destroy login reset prepare check"
 

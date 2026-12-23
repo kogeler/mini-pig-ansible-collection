@@ -109,8 +109,8 @@ the reboot may be notified — see below.
     distinguishing word share one group.
   - **Packages.** `_init_kernel_pkg_regex` matches versioned
     `linux-{image,headers,modules,binary,base,kbuild,compiler}-*`, optionally
-    with a vendor prefix (`dkc-linux-image-*`). `binary`/`base` exist since the
-    package split in Debian's 6.19.
+    with a vendor prefix (`dkc-linux-image-*`). `base` and `binary` come from
+    the package split in recent Debian kernels.
   - **Always kept on top:** the running kernel; kernels named in
     `_init_packages`/`init_packages_extra` (else an older pin would be purged
     and reinstalled on every run); kernels that installed metapackages depend on

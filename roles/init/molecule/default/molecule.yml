@@ -6,9 +6,15 @@ platforms:
   - name: molecule-init
     image: "docker.io/library/debian:trixie"
     pre_build_image: false
+    systemd: always
     network: "${MP_NETWORK:-slirp4netns}"
+    # SYS_ADMIN: prepare mounts a small tmpfs on /boot
+    # unmask=/proc/*: systemd PID 1 reads /proc/sys/* during boot
     security_opts:
+      - "label=disable"
+      - "unmask=/proc/*"
       - "apparmor=unconfined"
     capabilities:
-      - SYS_ADMIN # prepare mounts a small tmpfs on /boot
-    command: "sleep infinity"
+      - SYS_ADMIN
+    command: ""
+    override_command: false
