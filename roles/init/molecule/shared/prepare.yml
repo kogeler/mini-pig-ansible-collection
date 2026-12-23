@@ -1,0 +1,62 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - vars/common.yml
+  tasks:
+    - name: Mount a small /boot
+      ansible.posix.mount:
+        path: /boot
+        src: tmpfs
+        fstype: tmpfs
+        opts: "size={{ molecule_init_boot_size }}"
+        state: ephemeral
+
+    - name: Build dummy kernel packages
+      ansible.builtin.script:
+        cmd: >-
+          files/build_kernel.sh {{ molecule_init_kernel_repo }}
+          {{ item.image }} {{ item.version }} {{ item.metapackage | default('') }}
+      loop: "{{ molecule_init_kernels }}"
+      loop_control:
+        label: "{{ item.image }}"
+
+    - name: Index the dummy kernel repository
+      ansible.builtin.shell:
+        cmd: apt-ftparchive packages . > Packages
+        chdir: "{{ molecule_init_kernel_repo }}"
+        creates: "{{ molecule_init_kernel_repo }}/Packages"
+
+    - name: Add the dummy kernel repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/molecule-kernels.list
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          deb [trusted=yes] file:{{ molecule_init_kernel_repo }} ./
+
+    # Installed by name, so apt marks them manual and autoremove skips them.
+    - name: Install the accumulated kernels
+      ansible.builtin.apt:
+        name: >-
+          {{ molecule_init_kernels | selectattr('installed') | map(attribute='image') | list
+             + ['linux-image-amd64=90.12.117-1'] }}
+        state: present
+        update_cache: true
+
+    - name: Install a package the role removes
+      ansible.builtin.apt:
+        name: chrony
+        state: present
+
+    - name: Enable unattended upgrades
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";

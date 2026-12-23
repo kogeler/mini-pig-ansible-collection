@@ -44,7 +44,8 @@ init_apt_reboot_if_required: false
 
 # Purge old kernels so /boot does not fill up. Explicitly-installed kernels
 # (e.g. Debian backports) carry no metapackage dep, so apt autoremove never
-# reaps them. Keep the N newest patch versions of each minor (X.Y) line.
+# reaps them. Keep the N newest kernels of each origin: distro, backports and
+# every third-party repo count separately, whatever their X.Y lines are.
 init_apt_kernel_cleanup: true
 init_apt_kernel_versions_keep: 2
 

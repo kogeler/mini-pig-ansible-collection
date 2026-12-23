@@ -12,6 +12,7 @@
   ansible.builtin.copy:
     dest: "/etc/timezone"
     content: "{{ init_time_zone }}\n"
+    mode: "0644"
 
 - name: init | time | check "{{ _init_timesyncd_conf_path }}"
   ansible.builtin.stat:
@@ -19,13 +20,13 @@
   register: _init_time_timesyncd_conf_register
 
 - name: init | time | insert NTP in "{{ _init_timesyncd_conf_path }}"
-  lineinfile:
+  ansible.builtin.lineinfile:
     path: "{{ _init_timesyncd_conf_path }}"
     regexp: '^NTP='
     line: 'NTP={{ init_time_ntp_servers }}'
-    insertafter: '^\[Time\]' 
+    insertafter: '^\[Time\]'
     backup: false
-  ignore_errors: "{{ not _init_time_timesyncd_conf_register.stat.exists }}"
+  when: _init_time_timesyncd_conf_register.stat.exists
   notify: restart systemd-timesyncd
 
 - name: init | time | insert FallbackNTP in "{{ _init_timesyncd_conf_path }}"
@@ -33,9 +34,9 @@
     path: "{{ _init_timesyncd_conf_path }}"
     regexp: '^FallbackNTP='
     line: 'FallbackNTP={{ init_time_fallback_ntp_servers }}'
-    insertafter: '^\[Time\]' 
+    insertafter: '^\[Time\]'
     backup: false
-  ignore_errors: "{{ not _init_time_timesyncd_conf_register.stat.exists }}"
+  when: _init_time_timesyncd_conf_register.stat.exists
   notify: restart systemd-timesyncd
 
 - name: init | time | check "{{ _init_timesyncd_unit_path }}"
@@ -50,5 +51,6 @@
   ansible.builtin.systemd:
     name: "systemd-timesyncd.service"
     state: started
-    enabled: yes
-  ignore_errors: "{{ not _init_time_timesyncd_unit_register.stat.exists }}"
+    enabled: true
+  register: _init_time_timesyncd_start_register
+  failed_when: _init_time_timesyncd_start_register is failed and _init_time_timesyncd_unit_register.stat.exists

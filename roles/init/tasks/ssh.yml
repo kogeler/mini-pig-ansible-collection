@@ -12,8 +12,9 @@
   ansible.builtin.systemd:
     name: "scw-fetch-ssh-keys"
     state: stopped
-    enabled: no
-  ignore_errors: "{{ not _init_scw_fetch_ssh_keys_file_stat.stat.exists }}"
+    enabled: false
+  register: _init_scw_fetch_ssh_keys_register
+  failed_when: _init_scw_fetch_ssh_keys_register is failed and _init_scw_fetch_ssh_keys_file_stat.stat.exists
 
 - name: init | SSH | Set PermitRootLogin
   ansible.builtin.replace:

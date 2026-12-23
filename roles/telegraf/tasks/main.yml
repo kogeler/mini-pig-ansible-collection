@@ -160,10 +160,18 @@
       notify: restart telegraf on host
       tags: ["telegraf-config"]
 
-    - name: telegraf | copy telegraf.service systemd unit file
+    - name: telegraf | create telegraf.service drop-in directory
+      ansible.builtin.file:
+        path: "/etc/systemd/system/telegraf.service.d"
+        state: directory
+        owner: "root"
+        group: "root"
+        mode: "0755"
+
+    - name: telegraf | copy telegraf.service drop-in
       ansible.builtin.template:
-        src: "telegraf.service.j2"
-        dest: "/lib/systemd/system/telegraf.service"
+        src: "telegraf.service.override.conf.j2"
+        dest: "/etc/systemd/system/telegraf.service.d/override.conf"
         owner: "root"
         group: "root"
         mode: "0644"

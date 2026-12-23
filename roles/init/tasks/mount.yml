@@ -7,7 +7,7 @@
   community.general.filesystem:
     fstype: "btrfs"
     dev: "/dev/{{ init_block_dev }}"
-    force: no
+    force: false
 
 - name: init | mount | Reread artifacts
   ansible.builtin.setup:

@@ -15,8 +15,8 @@
     name: "{{ item.name }}"
     shell: "{{ item.shell | default('/bin/bash') }}"
     groups: "{{ item.groups | default([]) }}"
-    append: yes
-    password: "{{ item.password}}"
+    append: true
+    password: "{{ item.password }}"
   loop: "{{ init_users + init_users_extra }}"
   loop_control:
     label: "{{ item.name }}"

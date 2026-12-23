@@ -112,7 +112,7 @@ success; agent output (stdout + stderr) is printed even when the run fails.
 
 | Variable | Default | Description |
 |---|---|---|
-| `scw_k8s_kosmos_agent_version` | `"v0.1.5"` | Agent version (GitHub release tag). Changing it changes the versioned binary path and triggers a download |
+| `scw_k8s_kosmos_agent_version` | `"v0.1.9"` | Agent version (GitHub release tag). Changing it changes the versioned binary path and triggers a download |
 | `scw_k8s_kosmos_agent_base_dir` | `/opt/scw_k8s_kosmos_agent` | Role base directory; versioned binaries are stored here as `kosmos_agent_<version>` |
 | `scw_k8s_kosmos_agent_binary_url` | GitHub release URL derived from the version | Download URL of the agent binary |
 | `scw_k8s_kosmos_agent_binary_download_timeout` | `60` | Download timeout, seconds |

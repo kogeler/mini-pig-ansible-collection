@@ -1,0 +1,31 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - vars/common.yml
+  tasks:
+    # The instance reports the kernel of the Molecule host.
+    - name: Override the running kernel fact
+      ansible.builtin.set_fact:
+        ansible_kernel: "{{ molecule_init_running_kernel }}"
+        cacheable: true
+
+    - name: Apply the apt area of init
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        ansible_user: root
+        init_flow_control_grub: false
+        init_flow_control_dns: false
+        init_flow_control_users: false
+        init_flow_control_time: false
+        init_flow_control_kernel: false
+        init_flow_control_sysctl: false
+        init_flow_control_hosts: false
+        init_flow_control_ssh: false
+        init_flow_control_mount: false
+        init_flow_control_s3: false
+        init_flow_control_logs: false
+        init_apt_upgrade: true
+        init_packages_extra: "{{ molecule_init_packages_extra }}"

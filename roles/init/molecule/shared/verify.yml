@@ -1,0 +1,71 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - vars/common.yml
+    - ../../vars/main.yml
+  tasks:
+    - name: Read installed packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    # -- Kernel cleanup --------------------------------------------------------
+
+    - name: Read kernels in /boot
+      ansible.builtin.find:
+        paths: /boot
+        patterns: "vmlinuz-*"
+      register: _boot_kernels
+
+    - name: Collect expected and actual kernels
+      ansible.builtin.set_fact:
+        _expected_images: "{{ molecule_init_kernels | selectattr('kept') | map(attribute='image') | sort }}"
+        _installed_images: "{{ ansible_facts.packages.keys() | select('search', 'linux-image-[0-9]') | sort }}"
+        _boot_releases: "{{ _boot_kernels.files | map(attribute='path') | map('regex_replace', '^/boot/vmlinuz-', '') | sort }}"
+
+    - name: Assert only the expected kernels are installed
+      ansible.builtin.assert:
+        that:
+          - _installed_images == _expected_images
+        fail_msg: "Expected {{ _expected_images }}, got {{ _installed_images }}"
+
+    - name: Assert /boot holds only the expected kernels
+      ansible.builtin.assert:
+        that:
+          - _boot_releases == _expected_images | map('regex_replace', '^.*linux-image-', '') | sort
+        fail_msg: "Expected {{ _expected_images }}, got {{ _boot_releases }}"
+
+    - name: Assert the kernel metapackage survived and was upgraded
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.packages['linux-image-amd64'][0].version == '90.12.122-1'
+
+    # -- Packages and sources --------------------------------------------------
+
+    - name: Assert the base package sets are applied
+      ansible.builtin.assert:
+        that:
+          - _init_packages | difference(ansible_facts.packages.keys()) | length == 0
+          - _init_packages_remove | intersect(ansible_facts.packages.keys()) | length == 0
+
+    - name: Read the effective unattended-upgrades setting
+      ansible.builtin.command:
+        cmd: apt-config dump APT::Periodic::Unattended-Upgrade
+      register: _unattended_upgrade
+      changed_when: false
+
+    - name: Read the active package sources
+      ansible.builtin.command:
+        cmd: apt-cache policy
+      register: _apt_policy
+      changed_when: false
+
+    - name: Assert unattended upgrades are off and all Debian suites are active
+      ansible.builtin.assert:
+        that:
+          - "'Unattended-Upgrade \"0\"' in _unattended_upgrade.stdout"
+          - "'n=trixie-security' in _apt_policy.stdout"
+          - "'n=trixie-updates' in _apt_policy.stdout"
+          - "'n=trixie-backports' in _apt_policy.stdout"
+          - "'c=non-free-firmware' in _apt_policy.stdout"

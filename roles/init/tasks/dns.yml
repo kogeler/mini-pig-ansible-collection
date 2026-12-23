@@ -63,5 +63,6 @@
   ansible.builtin.systemd:
     name: systemd-resolved.service
     state: started
-    enabled: yes
-  ignore_errors: "{{ not _init_systemd_resolved_unit_register.stat.exists }}"
+    enabled: true
+  register: _init_systemd_resolved_start_register
+  failed_when: _init_systemd_resolved_start_register is failed and _init_systemd_resolved_unit_register.stat.exists

@@ -58,8 +58,8 @@ Conventions to keep when editing:
 |---|------|--------------|
 | 0 | bare `user:` task | resolves `ansible_user`'s home into `_init_user_info` (consumed by `s3.yml`). |
 | 1 | `grub.yml` | also tagged `init-apt` (it touches dpkg/debconf state). |
-| 2 | `apt.yml` | |
-| 3 | `apt-cleanup.yml` | only when `init_apt_kernel_cleanup`; tagged `init-apt` + `init-apt-cleanup`. |
+| 2 | `apt.yml` | includes `apt-cleanup.yml` right before the package install. |
+| 3 | `apt-cleanup.yml` | second pass, after the upgrade; only when `init_apt_kernel_cleanup`; tagged `init-apt` + `init-apt-cleanup`. |
 | 4 | `dns.yml` | ends with `meta: flush_handlers`. |
 | 5 | `users.yml` | |
 | 6 | `time.yml` | ends with `meta: flush_handlers`. |
@@ -95,17 +95,31 @@ the reboot may be notified — see below.
   (true if `/var/run/reboot-required` exists OR running kernel != newest
   installed). The actual reboot is deferred to a handler (see below).
   Old-kernel purging lives in its own area (`apt-cleanup.yml`, below).
-- **apt-cleanup.yml** — runs right after `apt.yml`, gated on
-  `init_apt_kernel_cleanup` (default true). From `package_facts` it groups
-  every versioned `linux-{image,headers,modules,kbuild,compiler}-*` package by
-  minor (X.Y) line, keeps the `init_apt_kernel_versions_keep` (default 2)
-  newest patch versions per line plus the running kernel, and purges the rest.
-  Match is by the version embedded in the package name, so
-  stock/backports/metapackage kernels are all covered; version-less
-  metapackages like `linux-image-amd64` never match and are never touched.
-  Before purging, an `assert` guard fails the run if the computed remove set
-  ever targets the running kernel (`ansible_facts['kernel']`) — defence in
-  depth, since the running kernel is already force-kept.
+- **apt-cleanup.yml** — gated on `init_apt_kernel_cleanup` (default true),
+  runs twice: inside `apt.yml` before the install (a full `/boot` would fail
+  the install, and a cleanup placed only after it would never run), and after
+  `apt.yml` to drop what the upgrade made obsolete.
+  - **Origins.** Kernels are grouped by origin and the
+    `init_apt_kernel_versions_keep` (default 2) newest of each origin stay,
+    whatever their X.Y lines are. The origin is the first word of the Debian
+    package version, with `debNN`/`debNNuN`/`+bN` ignored: `6.12.117-1` → distro,
+    `7.3.4-1~bpo13+1` → `bpo`, `7.1.7-1+dkc13.1` → `dkc`. No repo is hardcoded,
+    and it keeps working for kernels their repo no longer carries (which is
+    why the APT `Origin` field is not used). Two repos whose versions carry no
+    distinguishing word share one group.
+  - **Packages.** `_init_kernel_pkg_regex` matches versioned
+    `linux-{image,headers,modules,binary,base,kbuild,compiler}-*`, optionally
+    with a vendor prefix (`dkc-linux-image-*`). `base` and `binary` come from
+    the package split in recent Debian kernels.
+  - **Always kept on top:** the running kernel; kernels named in
+    `_init_packages`/`init_packages_extra` (else an older pin would be purged
+    and reinstalled on every run); kernels that installed metapackages depend on
+    (purging those would remove `linux-image-amd64` and stop kernel updates).
+  - **Incoming kernels.** Requested but not yet installed kernels are looked up
+    with `apt-cache` and count towards their origin's N, so the first pass
+    frees their slot in advance.
+  - An `assert` guard fails the run if the purge set ever targets the running
+    kernel.
 - **dns.yml** — installs a dhclient hook to stop DHCP from rewriting DNS;
   ensures `systemd-resolved`; renders the DNS-over-TLS drop-in from
   `init_resolved_dns` (notify `restart systemd-resolved`); points
@@ -151,7 +165,7 @@ the reboot may be notified — see below.
 ## Handlers & reboot
 
 `handlers/main.yml`, in order: `restart ssh`, `update grub`
-(`shell: update-grub`, regenerates `grub.cfg`), `restart systemd-journald`,
+(`command: update-grub`, regenerates `grub.cfg`), `restart systemd-journald`,
 `restart systemd-resolved`, `restart sysfsutils`, `restart systemd-timesyncd`,
 `reboot host` (`reboot`, `reboot_timeout: 1200`).
 
@@ -195,9 +209,9 @@ Defaults that change behaviour materially (`defaults/main.yml`):
 - `init_apt_upgrade` (false) — run `apt upgrade --full`.
 - `init_apt_reboot_if_required` (false) — enables reboot-required detection
   (and thus the reboot path).
-- `init_apt_kernel_cleanup` (true) — purge stale kernels at the end of
-  `apt.yml`; `init_apt_kernel_versions_keep` (2) — how many newest patch
-  versions to keep per minor (X.Y) line (running kernel always kept).
+- `init_apt_kernel_cleanup` (true) — purge stale kernels before the package
+  install and after the upgrade; `init_apt_kernel_versions_keep` (2) — how many
+  newest kernels to keep per origin (see `apt-cleanup.yml` above).
 - `init_cmdline_linux` ("") — kernel cmdline; empty means leave it untouched.
 - `init_block_dev` ("") / `init_mount_point` (`/data`) / `init_block_dev_ssd`
   — data-disk mount; empty `init_block_dev` skips `mount.yml`.
@@ -212,17 +226,19 @@ Defaults that change behaviour materially (`defaults/main.yml`):
 
 ## Testing & linting
 
-There is **no molecule scenario** for `init`, and it is **not** in the CI lint
-matrix (CI in `.github/workflows/molecule.yml` only lints roles whose molecule
-scenario carries an `ENABLE_CI` marker). Consequences:
+The `default` molecule scenario covers the **apt area** only (`apt.yml` +
+`apt-cleanup.yml`): dummy kernels from three origins on a `/boot` too small for
+one more, plus sources, package sets and unattended-upgrades. Run it with
+`cd roles/init/molecule && make default-podman-test`.
 
-- The role carries a backlog of **pre-existing** lint violations (truthy
-  `yes`/`no`, the bare/non-FQCN step-0 `user:` task, implicit-octal
-  `0644`/`0700`/`0600`, `ignore-errors`, `command-instead-of-shell` on
-  `update grub`, …). When you edit, judge **your diff** against lint — don't
-  adopt the whole backlog.
-- No converge/verify harness exists. Validate behaviour by reasoning or by a
-  throwaway playbook exercising the relevant Ansible mechanics (handler
+The scenario carries the `ENABLE_CI` marker, so CI lints the role and runs the
+scenario on every PR that touches it:
+
+- `ansible-lint` must stay at zero findings. Don't use `ignore_errors` to
+  tolerate a missing service: use `failed_when: <register> is failed and
+  <unit stat>.exists`, which still tries units shipped at another path.
+- Other areas have no converge/verify harness. Validate them by reasoning or by
+  a throwaway playbook exercising the relevant Ansible mechanics (handler
   ordering, `set_fact` + `changed_when` + `notify`, `register` of a skipped
   task, etc.).
 
