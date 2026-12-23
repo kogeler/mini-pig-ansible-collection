@@ -23,18 +23,18 @@
 - name: init | apt | remove unnecessary packages
   ansible.builtin.apt:
     name: "{{ _init_packages_remove + init_packages_remove_extra }}"
-    update_cache: no
+    update_cache: false
     state: "absent"
-    purge: yes
-    autoremove: yes
+    purge: true
+    autoremove: true
 
 - name: init | apt | install dependencies
   ansible.builtin.apt:
     name:
       - "gpg"
       - "dirmngr"
-    update_cache: no
-  check_mode: no
+    update_cache: false
+  check_mode: false
   changed_when: false
 
 - name: init | apt | add GPG key of GCP tools
@@ -66,7 +66,7 @@
     dest: "/etc/apt/sources.list"
     owner: root
     group: root
-    mode: 0644
+    mode: "0644"
   when: ansible_facts['distribution'] == 'Debian'
 
 - name: init | apt | remove old google-cloud-sdk repository
@@ -77,7 +77,9 @@
 
 - name: init | apt | add google-cloud-sdk repository
   ansible.builtin.apt_repository:
-    repo: "deb [signed-by=/etc/apt/trusted.gpg.d/google-cloud-sdk.gpg] http://packages.cloud.google.com/apt cloud-sdk-{{ ansible_facts['distribution_release'] }} main"
+    repo: >-
+      deb [signed-by=/etc/apt/trusted.gpg.d/google-cloud-sdk.gpg]
+      http://packages.cloud.google.com/apt cloud-sdk-{{ ansible_facts['distribution_release'] }} main
     filename: "google-cloud-sdk"
   when: init_apt_google_cloud_sdk_enable | bool
 

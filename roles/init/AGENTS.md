@@ -165,7 +165,7 @@ the reboot may be notified — see below.
 ## Handlers & reboot
 
 `handlers/main.yml`, in order: `restart ssh`, `update grub`
-(`shell: update-grub`, regenerates `grub.cfg`), `restart systemd-journald`,
+(`command: update-grub`, regenerates `grub.cfg`), `restart systemd-journald`,
 `restart systemd-resolved`, `restart sysfsutils`, `restart systemd-timesyncd`,
 `reboot host` (`reboot`, `reboot_timeout: 1200`).
 
@@ -231,15 +231,12 @@ The `default` molecule scenario covers the **apt area** only (`apt.yml` +
 one more, plus sources, package sets and unattended-upgrades. Run it with
 `cd roles/init/molecule && make default-podman-test`.
 
-It carries no `ENABLE_CI` marker, so `init` is **not** in the CI matrix (CI in
-`.github/workflows/molecule.yml` lints and tests only marked scenarios, and the
-lint backlog below would fail it). Consequences:
+The scenario carries the `ENABLE_CI` marker, so CI lints the role and runs the
+scenario on every PR that touches it:
 
-- The role carries a backlog of **pre-existing** lint violations (truthy
-  `yes`/`no`, the bare/non-FQCN step-0 `user:` task, implicit-octal
-  `0644`/`0700`/`0600`, `ignore-errors`, `command-instead-of-shell` on
-  `update grub`, …). When you edit, judge **your diff** against lint — don't
-  adopt the whole backlog.
+- `ansible-lint` must stay at zero findings. Don't use `ignore_errors` to
+  tolerate a missing service: use `failed_when: <register> is failed and
+  <unit stat>.exists`, which still tries units shipped at another path.
 - Other areas have no converge/verify harness. Validate them by reasoning or by
   a throwaway playbook exercising the relevant Ansible mechanics (handler
   ordering, `set_fact` + `changed_when` + `notify`, `register` of a skipped

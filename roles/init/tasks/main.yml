@@ -3,7 +3,8 @@
 # Copyright © 2025 kogeler
 # SPDX-License-Identifier: Apache-2.0
 
-- user:
+- name: init | gather remote user info
+  ansible.builtin.user:
     name: "{{ ansible_user }}"
     state: present
   register: _init_user_info
