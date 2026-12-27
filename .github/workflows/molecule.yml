@@ -19,6 +19,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check the VM harness script
+        run: shellcheck tests/vm/runner.sh
+
       - name: Build matrix
         id: build-matrix
         run: |
@@ -36,11 +39,15 @@ jobs:
           # plugins / runtime redirects). When any of these change we run
           # every ENABLE_CI scenario across all roles, not just the ones
           # whose role files changed.
-          GLOBAL_PATTERN='^(galaxy\.yml|\.github/workflows/molecule\.yml|\.ansible-lint|plugins/|meta/runtime\.yml|requirements\.yml)'
-          if echo "$CHANGED_FILES" | grep -qE "$GLOBAL_PATTERN"; then
+          GLOBAL_PATTERN='^(\.github/scripts/|\.github/workflows/molecule\.yml|\.ansible-lint|plugins/|meta/runtime\.yml|requirements\.yml)'
+          # galaxy.yml counts unless only the collection version changed: a
+          # release bump affects no role.
+          GALAXY_CHANGE=$(git diff --unified=0 "${BASE}" "${HEAD}" -- galaxy.yml \
+            | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) |^[+-]version:' || true)
+          if [ -n "$GALAXY_CHANGE" ] || echo "$CHANGED_FILES" | grep -qE "$GLOBAL_PATTERN"; then
             GLOBAL_CHANGE="true"
             echo "Global change detected — will run every ENABLE_CI scenario:"
-            echo "$CHANGED_FILES" | grep -E "$GLOBAL_PATTERN" | sed 's/^/  /'
+            echo "$CHANGED_FILES" | grep -E "$GLOBAL_PATTERN|^galaxy\.yml$" | sed 's/^/  /'
           else
             GLOBAL_CHANGE="false"
           fi
@@ -54,7 +61,12 @@ jobs:
             done)
             echo "Candidate roles (all roles with molecule/):"
           else
-            CANDIDATE_ROLES=$(echo "$CHANGED_FILES" | grep '^roles/' | cut -d'/' -f2 | sort -u | while read -r role; do
+            # The VM harness concerns only the roles that use it.
+            VM_ROLES=""
+            if echo "$CHANGED_FILES" | grep -q '^tests/vm/'; then
+              VM_ROLES=$(find roles -path '*/molecule/ENABLE_VM' | cut -d'/' -f2)
+            fi
+            CANDIDATE_ROLES=$({ echo "$CHANGED_FILES" | grep '^roles/' | cut -d'/' -f2; echo "$VM_ROLES"; } | sed '/^$/d' | sort -u | while read -r role; do
               if [ -d "roles/${role}/molecule" ]; then
                 echo "$role"
               fi
@@ -63,13 +75,20 @@ jobs:
           fi
           echo "$CANDIDATE_ROLES" | sed 's/^/  /'
 
-          # Build matrix: for each candidate role, find all scenarios with ENABLE_CI
+          # Build matrix: for each candidate role, find all scenarios with
+          # ENABLE_CI. ENABLE_VM roles get a job per VM platform.
+          VM_MACHINES=$(sed -n 's/^  - name: //p' tests/vm/base.yml | jq -Rnc '[inputs]')
           MATRIX="[]"
           for role in $CANDIDATE_ROLES; do
+            MACHINES='[""]'
+            if [ -f "roles/${role}/molecule/ENABLE_VM" ]; then
+              MACHINES="$VM_MACHINES"
+            fi
             for scenario_dir in roles/${role}/molecule/*/; do
               scenario=$(basename "$scenario_dir")
               if [ -f "${scenario_dir}ENABLE_CI" ]; then
-                MATRIX=$(echo "$MATRIX" | jq -c ". + [{\"role\": \"${role}\", \"scenario\": \"${scenario}\"}]")
+                MATRIX=$(echo "$MATRIX" | jq -c --arg role "$role" --arg scenario "$scenario" --argjson machines "$MACHINES" \
+                  '. + [$machines[] | {role: $role, scenario: $scenario, machine: .}]')
                 echo "  ${role} / ${scenario} (ENABLE_CI found)"
               else
                 echo "  ${role} / ${scenario} (skipped, no ENABLE_CI)"
@@ -89,7 +108,7 @@ jobs:
           echo "matrix=$(echo "$MATRIX" | jq -c '.')" >> "$GITHUB_OUTPUT"
 
   test:
-    name: "${{ matrix.role }} / ${{ matrix.scenario }}"
+    name: "${{ matrix.role }} / ${{ matrix.scenario }}${{ matrix.machine && format(' / {0}', matrix.machine) }}"
     needs: detect
     if: needs.detect.outputs.has_jobs == 'true'
     runs-on: ubuntu-26.04
@@ -107,9 +126,22 @@ jobs:
       # image does not document crun, and Podman's `crun | runc` dependency
       # can be satisfied by Docker's runc, so install it explicitly.
       - name: Install crun
+        if: ${{ !matrix.machine }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends crun
+
+      - name: Install the VM harness requirements
+        if: ${{ matrix.machine }}
+        run: bash ansible_collections/kogeler/mini_pig/tests/vm/runner.sh
+
+      # base.yml pins the box versions, so a new version is a new key.
+      - name: Cache the VM image
+        if: ${{ matrix.machine }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.vagrant.d/boxes
+          key: vagrant-box-${{ matrix.machine }}-${{ hashFiles('ansible_collections/kogeler/mini_pig/tests/vm/base.yml') }}
 
       - name: Install dependencies
         run: |
@@ -118,15 +150,7 @@ jobs:
 
       - name: Install collection dependencies
         working-directory: ansible_collections/kogeler/mini_pig
-        run: |
-          python3 -c "
-          import yaml, subprocess, sys
-          with open('galaxy.yml') as f:
-              deps = yaml.safe_load(f).get('dependencies', {})
-          for name, ver in deps.items():
-              spec = f'{name}:{ver}' if ver else name
-              subprocess.check_call(['ansible-galaxy', 'collection', 'install', spec, '--force'])
-          "
+        run: python3 .github/scripts/install_collections.py
 
       - name: Run ansible-lint
         working-directory: ansible_collections/kogeler/mini_pig/roles/${{ matrix.role }}
@@ -144,4 +168,10 @@ jobs:
           # Exercise Telemt's live direct-mode Fake-TLS probe in both of its
           # CI scenarios. Other roles do not consume this variable.
           MP_RUN_MTP_PING: ${{ matrix.role == 'telemt' && '1' || '0' }}
-        run: molecule -c molecule/shared/base.yml test -s "${{ matrix.scenario }}"
+        # With a machine: on a VM of that platform (tests/vm/README.md).
+        run: |
+          if [ -n "${{ matrix.machine }}" ]; then
+            make -C molecule "${{ matrix.scenario }}-vm-test" VM_MACHINES="${{ matrix.machine }}"
+          else
+            molecule -c molecule/shared/base.yml test -s "${{ matrix.scenario }}"
+          fi

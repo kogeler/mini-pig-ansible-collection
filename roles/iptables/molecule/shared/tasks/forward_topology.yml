@@ -1,0 +1,143 @@
+---
+# Topology of the forward_* scenarios on top of tasks/prepare.yml:
+#   ext0 / ext1  the veth pairs, with IPv6 and a second address on each peer
+#   br-ext       an external bridge with one port in each of two more netns
+# Every netns and the host answer on the same ports, so a closed probe is
+# always the firewall.
+
+- name: "forward: check that bridged frames pass the host's netfilter"
+  ansible.builtin.command:
+    cmd: sysctl -n net.bridge.bridge-nf-call-iptables net.bridge.bridge-nf-call-ip6tables
+  register: _fwd_bridge_nf
+  changed_when: false
+  failed_when: _fwd_bridge_nf.stdout_lines != ['1', '1']
+
+# The role leaves this sysctl to the host owner.
+- name: "forward: enable IPv6 routing"
+  ansible.posix.sysctl:
+    name: net.ipv6.conf.all.forwarding
+    value: "1"
+    sysctl_set: true
+
+- name: "forward: create the bridge netns"
+  ansible.builtin.command:
+    cmd: "ip netns add {{ item }}"
+    creates: "/var/run/netns/{{ item }}"
+  loop:
+    - "{{ molecule_iptables_bridge_netns_a }}"
+    - "{{ molecule_iptables_bridge_netns_b }}"
+
+- name: "forward: create the bridge"
+  ansible.builtin.command:
+    cmd: "ip link add {{ molecule_iptables_bridge }} type bridge"
+    creates: "/sys/class/net/{{ molecule_iptables_bridge }}"
+
+- name: "forward: create the bridge ports"
+  ansible.builtin.command:
+    cmd: "ip link add {{ item.port }} type veth peer name peer_br netns {{ item.netns }}"
+    creates: "/sys/class/net/{{ item.port }}"
+  loop:
+    - { port: br_port_a, netns: "{{ molecule_iptables_bridge_netns_a }}" }
+    - { port: br_port_b, netns: "{{ molecule_iptables_bridge_netns_b }}" }
+
+# `ip link set` and `ip ... replace` change nothing when repeated.
+- name: "forward: bring the links up"
+  ansible.builtin.command:
+    cmd: "{{ item }}"
+  changed_when: false
+  loop:
+    - "ip link set br_port_a master {{ molecule_iptables_bridge }} up"
+    - "ip link set br_port_b master {{ molecule_iptables_bridge }} up"
+    - "ip link set {{ molecule_iptables_bridge }} up"
+    - "nsenter -n/var/run/netns/{{ molecule_iptables_bridge_netns_a }} ip link set peer_br up"
+    - "nsenter -n/var/run/netns/{{ molecule_iptables_bridge_netns_b }} ip link set peer_br up"
+
+- name: "forward: assign the host addresses"
+  ansible.builtin.command:
+    cmd: "ip addr replace {{ item.ip }}/64 dev {{ item.dev }} nodad"
+  changed_when: false
+  loop:
+    - { dev: "{{ molecule_iptables_inf_a }}", ip: "{{ molecule_iptables_host_ip6_a }}" }
+    - { dev: "{{ molecule_iptables_inf_b }}", ip: "{{ molecule_iptables_host_ip6_b }}" }
+    - { dev: "{{ molecule_iptables_bridge }}", ip: "{{ molecule_iptables_bridge_host_ip6 }}" }
+
+# preferred_lft 0: a UDP answer must not leave from the `_alt_` address.
+- name: "forward: assign the peer addresses"
+  ansible.builtin.command:
+    cmd: >-
+      nsenter -n/var/run/netns/{{ item.netns }}
+      ip addr replace {{ item.ip }}/{{ '64' if ':' in item.ip else '24' }} dev {{ item.dev }}
+      {{ 'nodad' if ':' in item.ip else '' }}
+      {{ 'preferred_lft 0' if item.ip in [molecule_iptables_peer_alt_ip6_a, molecule_iptables_peer_alt_ip6_b] else '' }}
+  changed_when: false
+  loop:
+    - { netns: "{{ molecule_iptables_netns_a }}", dev: peer_a, ip: "{{ molecule_iptables_peer_ip6_a }}" }
+    - { netns: "{{ molecule_iptables_netns_a }}", dev: peer_a, ip: "{{ molecule_iptables_peer_alt_ip_a }}" }
+    - { netns: "{{ molecule_iptables_netns_a }}", dev: peer_a, ip: "{{ molecule_iptables_peer_alt_ip6_a }}" }
+    - { netns: "{{ molecule_iptables_netns_b }}", dev: peer_b, ip: "{{ molecule_iptables_peer_ip6_b }}" }
+    - { netns: "{{ molecule_iptables_netns_b }}", dev: peer_b, ip: "{{ molecule_iptables_peer_alt_ip_b }}" }
+    - { netns: "{{ molecule_iptables_netns_b }}", dev: peer_b, ip: "{{ molecule_iptables_peer_alt_ip6_b }}" }
+    - { netns: "{{ molecule_iptables_bridge_netns_a }}", dev: peer_br, ip: "{{ molecule_iptables_bridge_ip_a }}" }
+    - { netns: "{{ molecule_iptables_bridge_netns_a }}", dev: peer_br, ip: "{{ molecule_iptables_bridge_ip6_a }}" }
+    - { netns: "{{ molecule_iptables_bridge_netns_b }}", dev: peer_br, ip: "{{ molecule_iptables_bridge_ip_b }}" }
+    - { netns: "{{ molecule_iptables_bridge_netns_b }}", dev: peer_br, ip: "{{ molecule_iptables_bridge_ip6_b }}" }
+  loop_control:
+    label: "{{ item.netns }} {{ item.ip }}"
+
+- name: "forward: add the IPv6 default routes"
+  ansible.builtin.command:
+    cmd: "nsenter -n/var/run/netns/{{ item.netns }} ip -6 route replace default via {{ item.via }}"
+  changed_when: false
+  loop:
+    - { netns: "{{ molecule_iptables_netns_a }}", via: "{{ molecule_iptables_host_ip6_a }}" }
+    - { netns: "{{ molecule_iptables_netns_b }}", via: "{{ molecule_iptables_host_ip6_b }}" }
+
+- name: "forward: create the probe directory"
+  ansible.builtin.file:
+    path: "{{ molecule_iptables_fwd_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: "forward: install the probe scripts"
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ molecule_iptables_fwd_dir }}/{{ item }}"
+    mode: "0644"
+  loop:
+    - echo_server.py
+    - probe.py
+
+- name: "forward: install the echo service"
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/molecule-echo@.service
+    mode: "0644"
+    content: |
+      [Service]
+      ExecStart=/usr/bin/nsenter -n%I /usr/bin/python3 {{ molecule_iptables_fwd_dir }}/echo_server.py {{ molecule_iptables_fwd_ports | join(' ') }}
+
+- name: "forward: start the echo service on the host and in every netns"
+  ansible.builtin.systemd:
+    name: "molecule-echo@{{ item | regex_replace('^/', '') | replace('/', '-') }}.service"
+    state: started
+    daemon_reload: true
+  loop:
+    - /proc/1/ns/net
+    - "/run/netns/{{ molecule_iptables_netns_a }}"
+    - "/run/netns/{{ molecule_iptables_netns_b }}"
+    - "/run/netns/{{ molecule_iptables_bridge_netns_b }}"
+
+- name: "forward: wait for the echo services"
+  ansible.builtin.command:
+    cmd: "nsenter -n{{ item }} ss -Hltnu"
+  register: _fwd_listeners
+  changed_when: false
+  until: _fwd_listeners.stdout_lines | select('search', _ports) | list | length == 4 * molecule_iptables_fwd_ports | length
+  retries: 10
+  delay: 1
+  loop:
+    - /proc/1/ns/net
+    - "/run/netns/{{ molecule_iptables_netns_a }}"
+    - "/run/netns/{{ molecule_iptables_netns_b }}"
+    - "/run/netns/{{ molecule_iptables_bridge_netns_b }}"
+  vars:
+    _ports: ":({{ molecule_iptables_fwd_ports | join('|') }})\\s"

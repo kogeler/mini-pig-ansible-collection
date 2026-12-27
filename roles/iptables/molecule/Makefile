@@ -1,41 +1,22 @@
-## Molecule wrapper targets for the iptables role.
+## Molecule targets for the iptables role, on virtual machines (tests/vm/).
 ##
-## Naming hierarchy:
-##   <scenario>-<driver>-<action>
+##   <scenario>-vm-<action>
 ##
-## Scenarios x drivers:
-##   default-podman-<action>          default scenario, podman
-##   scoped-migration-podman-<action> iptables-persistent → scoped iptables migration
-##   nftables-podman-<action>         nftables scenario (incl. iptables→nft migration), podman
+## Scenarios: default, nftables, scoped_migration, forward_iptables,
+##            forward_nftables
+## Actions:   test up prepare converge verify status destroy; `vm-destroy` for all
 ##
-## Supported actions (forwarded verbatim to molecule):
-##   test create converge verify idempotence destroy login reset prepare check
-##
-## Examples:
-##   make help
-##   make default-podman-test
-##   make default-podman-converge
-##   make default-podman-verify
-##   make scoped-migration-podman-test
-##   make scoped-migration-podman-converge
-##   make scoped-migration-podman-verify
-##   make nftables-podman-test
-##   make nftables-podman-converge
-##   make nftables-podman-verify
+##   make default-vm-test
+##   make nftables-vm-test VM_MACHINES=debian12
+##   make default-vm-up default-vm-converge default-vm-verify
 
-MOLECULE ?= molecule
+.DEFAULT_GOAL := help
 
-# Path to this Makefile -> role directory (parent of molecule/).
-THIS_DIR := $(dir $(abspath $(firstword $(MAKEFILE_LIST))))
-ROLE_DIR := $(abspath $(THIS_DIR)..)
+.PHONY: help
+help:
+	@sed -n 's/^## \{0,1\}//p' $(firstword $(MAKEFILE_LIST))
 
-# Role-scoped base config. Deep-merged under each scenario's
-# molecule.yml so cross-scenario defaults (deps, verifier, host_vars,
-# default playbooks) live in one file. Path is relative to ROLE_DIR
-# because molecule resolves --base-config relative to the cwd at
-# invocation time, and we always cd $(ROLE_DIR) first.
-BASE_CONFIG := molecule/shared/base.yml
-MOLECULE_BASE := -c $(BASE_CONFIG)
+include ../../../tests/vm/vm.mk
 
 # -- Regression guard ---------------------------------------------------------
 #
@@ -49,11 +30,9 @@ MOLECULE_BASE := -c $(BASE_CONFIG)
 #
 # If you find yourself wanting to set ANSIBLE_COLLECTIONS_PATH or
 # GIT_DIR here as a workaround, STOP. The canonical workflow is
-# `cd $(ROLE_DIR) && molecule …` — ansible-compat auto-discovers the
+# `cd <role> && molecule …` — ansible-compat auto-discovers the
 # collection from galaxy.yml. If discovery is failing, fix the
 # invocation, not the environment.
-
-.DEFAULT_GOAL := help
 
 .PHONY: _guard
 _guard:
@@ -78,34 +57,4 @@ _guard:
 	    exit 1; \
 	fi
 
-.PHONY: help
-help:
-	@echo "Molecule wrapper targets for the iptables role."
-	@echo ""
-	@echo "Scenarios x drivers:"
-	@echo "  default-podman-<action>          default scenario, podman"
-	@echo "  scoped-migration-podman-<action> iptables-persistent → scoped iptables migration"
-	@echo "  nftables-podman-<action>         nftables scenario (incl. migration), podman"
-	@echo ""
-	@echo "Actions:"
-	@echo "  test create converge verify idempotence destroy login reset prepare check"
-	@echo ""
-	@echo "Examples:"
-	@echo "  make default-podman-test"
-	@echo "  make default-podman-converge"
-	@echo "  make default-podman-verify"
-	@echo "  make scoped-migration-podman-test"
-	@echo "  make scoped-migration-podman-converge"
-	@echo "  make scoped-migration-podman-verify"
-	@echo "  make nftables-podman-test"
-	@echo "  make nftables-podman-converge"
-	@echo "  make nftables-podman-verify"
-
-default-podman-%: _guard
-	cd $(ROLE_DIR) && $(MOLECULE) $(MOLECULE_BASE) $* -s default
-
-scoped-migration-podman-%: _guard
-	cd $(ROLE_DIR) && $(MOLECULE) $(MOLECULE_BASE) $* -s scoped_migration
-
-nftables-podman-%: _guard
-	cd $(ROLE_DIR) && $(MOLECULE) $(MOLECULE_BASE) $* -s nftables
+$(foreach s,$(VM_SCENARIOS),$(foreach a,test prepare converge idempotence verify,$s-vm-$a)): _guard

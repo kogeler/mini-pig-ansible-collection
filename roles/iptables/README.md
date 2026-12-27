@@ -29,6 +29,7 @@ against RFC1918 / ULA destinations.
 - Per-port `INPUT` allow list with optional source CIDR restriction and IPv6 skip
 - `DOCKER-USER` chain rendered automatically when `docker.service` is present, so containers published with `-p` are not exposed past the firewall
 - DNAT + matching `FORWARD` allow via `iptables_forwarded_ports` (with a FORWARD-only variant when `dst_*` is omitted)
+- `FORWARD` allow list for IPv4 and IPv6 via `iptables_forward_rules`, matched by interface, address, protocol and port
 - Static SNAT rules via `iptables_snat_rules` (rendered ahead of the masquerade block in `MPIG-POSTROUTING` (scoped iptables backend) / `chain postrouting` of `table ip mpig_nat` (nftables backend))
 - Randomized SNAT pool over multiple external IPs via a native nft chain
   in its own table (`table ip mpig_randomized_snat`) at
@@ -160,6 +161,41 @@ Each entry supports:
 
 DNAT entries also add a matching `MASQUERADE` rule on `POSTROUTING` for the destination address, so return traffic is rewritten correctly.
 
+### Forward allow rules
+
+| Variable | Default | Description |
+|---|---|---|
+| `iptables_forward_rules` | `[]` | Allow rules for new connections in `FORWARD`, IPv4 and IPv6. Placed after the established/related accept and the invalid drop, before the drop of new connections from the external interfaces |
+
+Each entry supports:
+
+| Field | Default | Description |
+|---|---|---|
+| `input_inf` | unset | Ingress interface. At least one of `input_inf` / `output_inf` is required |
+| `output_inf` | unset | Egress interface |
+| `family` | `both` | `ipv4`, `ipv6` or `both` |
+| `src_v4`, `dst_v4` | unset | IPv4 source / destination restriction |
+| `src_v6`, `dst_v6` | unset | IPv6 source / destination restriction |
+| `protocol` | unset | `tcp` or `udp`. Required when `src_port` or `dst_port` is set |
+| `src_port`, `dst_port` | unset | Source / destination port |
+
+An omitted field is not matched on. The role rejects unknown field names, empty values, a bare `+` / `*` interface, and address restrictions that do not cover every rendered family: with `both`, set `src_v4` together with `src_v6` and `dst_v4` together with `dst_v6` (`0.0.0.0/0` or `::/0` for "any"), or narrow `family`.
+
+How it differs from `iptables_forwarded_ports`:
+
+| | `iptables_forwarded_ports` | `iptables_forward_rules` |
+|---|---|---|
+| Purpose | Publish a port, optionally with DNAT and `MASQUERADE` | Allow forwarding only, NAT is never touched |
+| Families | IPv4 | IPv4 and IPv6 |
+| Match | Ingress interface, protocol and port (all required) | Any combination of the fields above |
+| Docker host, scoped iptables backend | Not added to `DOCKER-USER`, so the drop there still applies on external interfaces | IPv4 rules are also added to `MPIG-DOCKER-USER` as `RETURN` |
+
+The allow lists add up: a connection passes if any of them matches. A wide forward rule therefore also opens published container ports, including those `iptables_docker_ports` restricts by source. Set `dst_v4` / `dst_v6` or `output_inf` to keep it narrow.
+
+These rules never open the host itself (`INPUT`). They also do not override drops made by other firewall managers, such as Docker's own `FORWARD` policy next to the nftables backend.
+
+Routing IPv6 needs `net.ipv6.conf.all.forwarding=1`. The role does not set it; the host owner does. Traffic that stays inside one bridge does not need it. Bridged frames reach `FORWARD` only while `br_netfilter` is active, and rules then match the bridge name, not its ports.
+
 ### Static SNAT
 
 | Variable | Default | Description |
@@ -290,6 +326,30 @@ iptables_forwarded_ports:
     src_v4: 10.0.0.0/8
 ```
 
+### Forward allow — traffic inside an external bridge
+
+The bridge is listed in `iptables_inf_ext` to close the host, while the machines behind it stay reachable:
+
+```yaml
+iptables_inf_ext: "br-ext"
+iptables_forward_rules:
+  - input_inf: "br-ext"
+    output_inf: "br-ext"
+    family: ipv6
+```
+
+### Forward allow — only HTTPS to one internal range
+
+```yaml
+iptables_forward_rules:
+  - input_inf: "eth0"
+    output_inf: "br-int"
+    family: ipv6
+    dst_v6: "2001:db8:42::/64"
+    protocol: tcp
+    dst_port: 443
+```
+
 ### Static SNAT — pin WireGuard egress to a specific source IP
 
 ```yaml
@@ -371,17 +431,18 @@ Both paths perform an **atomic, one-shot wipe** of the role-owned iptables-nft t
 
 ## Molecule
 
-The role ships with three Molecule scenarios driven by `molecule/Makefile`.
+The role ships with five Molecule scenarios. They run on virtual machines through the shared harness ([`tests/vm/`](../../tests/vm/README.md)): Debian 13, Ubuntu 26.04 and Debian 12 (the oldest supported nft, 1.0.6), locally and in CI.
 
 ### Scenarios
 
-| Scenario | Driver | Purpose |
-|----------|--------|---------|
-| `default` | podman | Debian 12 (bookworm); exercises the scoped iptables backend, multiple `iptables_inf_ext` shapes, all four `iptables_snat_rules` template branches, the native nft randomized-SNAT chain at `priority srcnat - 10`, the drift-check timer, and a packet-level distribution probe (N=20 SNAT-routed TCP connects to a listener inside the peer netns — both pool IPs must appear, peer source must never leak through) |
-| `scoped_migration` | podman | Debian 12 (bookworm); starts from the legacy iptables-persistent layout (with the old `iptables-custom-rules.timer/.service` + script) and proves the first apply migrates cleanly to scoped MPIG state while a second apply preserves foreign `KUBE-*` chains |
-| `nftables` | podman | Debian 12 (bookworm); walks iptables backend → nftables migration → idempotent re-apply → changed-ruleset re-apply → forbidden reverse migration. Asserts ownership of `mpig_*` tables, decoupled SNAT drift recovery (delete table → fire service → chain restored), `nftables.service` reload independence (SNAT chain survives because no `PartOf=`/`ReloadPropagatedFrom=` coupling), absence of `destroy table` in the rendered config, and randomized-SNAT preemption |
+| Scenario | Purpose |
+|----------|---------|
+| `default` | exercises the scoped iptables backend, multiple `iptables_inf_ext` shapes, every `iptables_snat_rules` template branch, the native nft randomized-SNAT chain at `priority srcnat - 10`, the drift-check timer, and a packet-level distribution probe (N=20 SNAT-routed TCP connects to a listener inside the peer netns — both pool IPs must appear, peer source must never leak through) |
+| `scoped_migration` | starts from the legacy iptables-persistent layout (with the old `iptables-custom-rules.timer/.service` + script) and proves the first apply migrates cleanly to scoped MPIG state while a second apply preserves foreign `KUBE-*` chains |
+| `nftables` | walks iptables backend → nftables migration → idempotent re-apply → changed-ruleset re-apply → forbidden reverse migration. Asserts ownership of `mpig_*` tables, decoupled SNAT drift recovery (delete table → fire service → chain restored), `nftables.service` reload independence (SNAT chain survives because no `PartOf=`/`ReloadPropagatedFrom=` coupling), absence of `destroy table` in the rendered config, and randomized-SNAT preemption |
+| `forward_iptables`, `forward_nftables` | `iptables_forward_rules` with real IPv4 and IPv6 traffic, one scenario per backend: every field with a passing and a dropped probe, TCP and UDP, routed and inside a bridge with `br_netfilter`, host `INPUT` closed. `forward_iptables` imitates a Docker host |
 
-The default scenario snapshots the rendered scoped apply script after each transition; the nftables scenario snapshots `/etc/nftables.conf` and `nft list ruleset`; the scoped_migration scenario asserts a clean migration. Always run via the Makefile — it pins `ANSIBLE_COLLECTIONS_PATH` to the in-repo install dir so a stale `~/.ansible/collections/` snapshot cannot shadow the version under test.
+The default scenario snapshots the rendered scoped apply script after each transition; the nftables scenario snapshots `/etc/nftables.conf` and `nft list ruleset`; the scoped_migration scenario asserts a clean migration. Always run via the Makefile: it adds the harness config and refuses an environment that would shadow the version under test.
 
 Idempotence is intentionally disabled for `default` and `nftables`: their converge plays walk through multiple role-variable transitions, which legitimately re-renders rules.
 
@@ -391,13 +452,14 @@ Idempotence is intentionally disabled for `default` and `nftables`: their conver
 cd roles/iptables/molecule
 make help
 
-make default-podman-test
-make scoped-migration-podman-test
-make nftables-podman-test
+make default-vm-test
+make nftables-vm-test
+make scoped_migration-vm-test
+make forward_iptables-vm-test
+make forward_nftables-vm-test
 
-make default-podman-converge
-make default-podman-verify
-make default-podman-login
+# one machine, kept between runs
+make default-vm-up default-vm-converge default-vm-verify VM_MACHINES=debian13
 ```
 
 ## License

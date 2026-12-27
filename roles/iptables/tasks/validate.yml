@@ -51,6 +51,66 @@
     extended: true
     label: "{{ item.to_source | default('<missing to_source>') }}"
 
+- name: iptables | validate | iptables_forward_rules is a list of mappings
+  ansible.builtin.assert:
+    that:
+      - iptables_forward_rules is sequence
+      - iptables_forward_rules is not string
+      - iptables_forward_rules is not mapping
+      - iptables_forward_rules | reject('mapping') | list | length == 0
+    fail_msg: "`iptables_forward_rules` must be a list of mappings, got: {{ iptables_forward_rules }}"
+
+- name: iptables | validate | iptables_forward_rules fields
+  ansible.builtin.assert:
+    that:
+      - item.keys() | difference(_iptables_forward_rule_fields) | length == 0
+      - item.values() | reject('string') | reject('number') | list | length == 0
+      - item.values() | select('boolean') | list | length == 0
+      - item.values() | map('string') | map('trim') | reject('equalto', '') | list | length == item | length
+      - item.input_inf is defined or item.output_inf is defined
+      - item.input_inf | default('eth0') is regex('^[A-Za-z0-9_.:@-]+[+*]?$')
+      - item.output_inf | default('eth0') is regex('^[A-Za-z0-9_.:@-]+[+*]?$')
+      - item.family | default('both') in ['ipv4', 'ipv6', 'both']
+      - item.protocol | default('tcp') in ['tcp', 'udp']
+      - (item.src_port is not defined and item.dst_port is not defined) or item.protocol is defined
+    fail_msg: >-
+      Invalid forward rule {{ item }}: at least one of `input_inf` /
+      `output_inf` is required and must be an interface name, optionally with
+      a trailing wildcard but not a bare one; `family` is
+      ipv4, ipv6 or both; `protocol` is tcp or udp and is required with
+      `src_port` / `dst_port`; every value must be a non-empty string or
+      number (omit a field to leave it unrestricted). Allowed fields:
+      {{ _iptables_forward_rule_fields | join(', ') }}.
+  loop: "{{ iptables_forward_rules }}"
+  loop_control:
+    label: "{{ item }}"
+
+# An address must never be dropped silently: that would widen an allow rule.
+- name: iptables | validate | iptables_forward_rules address families
+  ansible.builtin.assert:
+    that:
+      - _family != 'ipv4' or (item.src_v6 is not defined and item.dst_v6 is not defined)
+      - _family != 'ipv6' or (item.src_v4 is not defined and item.dst_v4 is not defined)
+      - _family != 'both' or (item.src_v4 is defined) == (item.src_v6 is defined)
+      - _family != 'both' or (item.dst_v4 is defined) == (item.dst_v6 is defined)
+      - item.src_v4 | default('0.0.0.0/0') is regex('^[0-9./, {}-]+$')
+      - item.dst_v4 | default('0.0.0.0/0') is regex('^[0-9./, {}-]+$')
+      - item.src_v6 | default('::/0') is regex('^[0-9A-Fa-f:./, {}-]+$')
+      - item.dst_v6 | default('::/0') is regex('^[0-9A-Fa-f:./, {}-]+$')
+      - (item.src_v6 | default('::')).split(',') | reject('search', ':') | list | length == 0
+      - (item.dst_v6 | default('::')).split(',') | reject('search', ':') | list | length == 0
+    fail_msg: >-
+      Invalid forward rule {{ item }}: the rule renders for `{{ _family }}`, so
+      its addresses must cover exactly that. With `both`, set `src_v4` together
+      with `src_v6` and `dst_v4` together with `dst_v6` (use 0.0.0.0/0 or ::/0
+      for "any"), or narrow `family`. `*_v4` takes IPv4 addresses only,
+      `*_v6` IPv6 only; host names are not accepted.
+  vars:
+    _family: "{{ item.family | default('both') }}"
+  loop: "{{ iptables_forward_rules }}"
+  loop_control:
+    label: "{{ item }}"
+
 # -- Backend dialect validation ----------------------------------------------
 # Flatten every value of each kind into one list, then check it per backend.
 
@@ -63,6 +123,10 @@
         + (iptables_forwarded_ports | map(attribute='src_v4', default='') | list)
         + (iptables_forwarded_ports | map(attribute='dst_address', default='') | list)
         + (iptables_snat_rules | map(attribute='dst_address', default='') | list)
+        + (iptables_forward_rules | map(attribute='src_v4', default='') | list)
+        + (iptables_forward_rules | map(attribute='dst_v4', default='') | list)
+        + (iptables_forward_rules | map(attribute='src_v6', default='') | list)
+        + (iptables_forward_rules | map(attribute='dst_v6', default='') | list)
         + iptables_disable_local_excluded_ipv4_ranges
         + iptables_disable_local_excluded_ipv6_ranges)
         | map('string') | select | list }}
@@ -72,12 +136,16 @@
         + (iptables_forwarded_ports | map(attribute='forwarded_port', default='') | list)
         + (iptables_forwarded_ports | map(attribute='dst_port', default='') | list)
         + (iptables_snat_rules | map(attribute='src_port', default='') | list)
-        + (iptables_snat_rules | map(attribute='dst_port', default='') | list))
+        + (iptables_snat_rules | map(attribute='dst_port', default='') | list)
+        + (iptables_forward_rules | map(attribute='src_port', default='') | list)
+        + (iptables_forward_rules | map(attribute='dst_port', default='') | list))
         | map('string') | select | list }}
     _iptables_iface_values: >-
       {{ (_iptables_inf_ext_list
         + (iptables_forwarded_ports | map(attribute='forwarded_inf', default='') | list)
-        + (iptables_snat_rules | map(attribute='output_inf', default='') | list))
+        + (iptables_snat_rules | map(attribute='output_inf', default='') | list)
+        + (iptables_forward_rules | map(attribute='input_inf', default='') | list)
+        + (iptables_forward_rules | map(attribute='output_inf', default='') | list))
         | map('string') | select | list }}
 
 # nft: ranges `-`, wildcards `*`, multi-value port/addr only inside a set `{ }`.
@@ -106,15 +174,15 @@
     that:
       - _iptables_port_values | select('search', '[-,{}]') | list | length == 0
       - _iptables_iface_values | select('search', '\\*$') | list | length == 0
-      - _iptables_addr_values | select('search', '[{}]') | list | length == 0
+      - _iptables_addr_values | select('search', '[{}\\s]') | list | length == 0
     fail_msg: >-
       iptables_use_nftables is false but some values use nftables syntax or
       an unsupported multiport list. For the scoped iptables backend: port
       ranges are `LOW:HIGH` (not `LOW-HIGH`); each entry is one port (no
       `a,b` list and no nft set `{ }` — use separate entries); interface
-      wildcards end in `+` (not `*`); address lists are a bare `a,b` (not an
-      nft set `{ a, b }`).
+      wildcards end in `+` (not `*`); address lists are a bare `a,b` without
+      spaces (not an nft set `{ a, b }`).
       Bad ports: {{ _iptables_port_values | select('search', '[-,{}]') | list }};
       bad interfaces: {{ _iptables_iface_values | select('search', '\\*$') | list }};
-      bad addresses: {{ _iptables_addr_values | select('search', '[{}]') | list }}.
+      bad addresses: {{ _iptables_addr_values | select('search', '[{}\\s]') | list }}.
   when: not (iptables_use_nftables | bool)

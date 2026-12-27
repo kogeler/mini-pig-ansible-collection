@@ -20,3 +20,15 @@ _iptables_inf_ext_list: >-
   {%- else -%}
     {{ [ansible_facts['default_ipv4']['interface']] }}
   {%- endif -%}
+
+_iptables_forward_rule_fields:
+  - input_inf
+  - output_inf
+  - family
+  - src_v4
+  - dst_v4
+  - src_v6
+  - dst_v6
+  - protocol
+  - src_port
+  - dst_port

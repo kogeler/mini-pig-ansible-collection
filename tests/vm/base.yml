@@ -1,0 +1,39 @@
+---
+# Molecule base config of the VM harness (README.md). A role's own base config
+# is merged on top of it; lists are replaced, so roles do not set `platforms`.
+
+# The VMs exist outside Molecule: vm.mk makes them, create and destroy only
+# record state.
+driver:
+  name: default
+  options:
+    managed: false
+
+# Also read by the Vagrantfile. Pinned: an image change is a deliberate one.
+platforms:
+  - name: debian13
+    box: debian/trixie64
+    box_version: "13.20260519.1"
+  - name: ubuntu2604
+    box: cloud-image/ubuntu-26.04
+    box_version: "20260927.0.0"
+  - name: debian12
+    box: debian/bookworm64
+    box_version: "12.20260519.1"
+
+provisioner:
+  name: ansible
+  inventory:
+    group_vars:
+      all:
+        ansible_host: "{{ inventory_hostname }}"
+        ansible_ssh_common_args: "-F ${VM_SSH_CONFIG}"
+
+ansible:
+  cfg:
+    privilege_escalation:
+      become: true
+    # A test may close SSH for new connections: the open one carries it through.
+    ssh_connection:
+      pipelining: true
+      ssh_args: "-o ControlMaster=auto -o ControlPersist=30m"

@@ -1,3 +1,13 @@
+{# Match part of one iptables_forward_rules entry; unset fields add no clause. #}
+{% macro forward_match(rule, ver) %}
+{% if rule.input_inf is defined %} -i {{ rule.input_inf }}{% endif %}
+{% if rule.output_inf is defined %} -o {{ rule.output_inf }}{% endif %}
+{% if rule['src_' ~ ver] is defined %} -s {{ rule['src_' ~ ver] }}{% endif %}
+{% if rule['dst_' ~ ver] is defined %} -d {{ rule['dst_' ~ ver] }}{% endif %}
+{% if rule.protocol is defined %} -p {{ rule.protocol }} -m {{ rule.protocol }}{% endif %}
+{% if rule.src_port is defined %} --sport {{ rule.src_port }}{% endif %}
+{% if rule.dst_port is defined %} --dport {{ rule.dst_port }}{% endif %}
+{% endmacro %}
 #!/bin/bash
 {{ ansible_managed | comment }}
 #
@@ -151,6 +161,9 @@ fi
 "$IPT" -w -t filter -A MPIG-FORWARD -s {{ port.src_v4 | default('0.0.0.0/0') }} -i {{ port.forwarded_inf }} -p {{ port.protocol }} -m {{ port.protocol }} --dport {{ port.forwarded_port }} -m state --state NEW -j ACCEPT
 {% endif %}
 {% endfor %}
+{% for rule in iptables_forward_rules if rule.family | default('both') != 'ipv6' %}
+"$IPT" -w -t filter -A MPIG-FORWARD{{ forward_match(rule, 'v4') }} -m state --state NEW -j ACCEPT
+{% endfor %}
 {% for inf in _iptables_inf_ext_list %}
 "$IPT" -w -t filter -A MPIG-FORWARD -i {{ inf }} -m state --state NEW -j DROP
 {% endfor %}
@@ -172,6 +185,10 @@ fi
 {% endif %}
 
 {% if _iptables_docker_systemd_file_stat.stat.exists | bool %}
+{# DOCKER-USER runs before MPIG-FORWARD, so its drop must let these through; see AGENTS.md P15 #}
+{% for rule in iptables_forward_rules if rule.family | default('both') != 'ipv6' %}
+"$IPT" -w -t filter -A MPIG-DOCKER-USER{{ forward_match(rule, 'v4') }} -m state --state NEW -j RETURN
+{% endfor %}
 {% for inf in _iptables_inf_ext_list %}
 {% for port in iptables_docker_ports %}
 "$IPT" -w -t filter -A MPIG-DOCKER-USER -s {{ port.src_v4 | default('0.0.0.0/0') }} -i {{ inf }} -p {{ port.protocol }} -m {{ port.protocol }} --dport {{ port.port }} -m state --state NEW -j RETURN
@@ -224,6 +241,9 @@ fi
 {% endif %}
 "$IP6T" -w -t filter -A MPIG-FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
 "$IP6T" -w -t filter -A MPIG-FORWARD -m state --state INVALID -j DROP
+{% for rule in iptables_forward_rules if rule.family | default('both') != 'ipv4' %}
+"$IP6T" -w -t filter -A MPIG-FORWARD{{ forward_match(rule, 'v6') }} -m state --state NEW -j ACCEPT
+{% endfor %}
 {% for inf in _iptables_inf_ext_list %}
 "$IP6T" -w -t filter -A MPIG-FORWARD -i {{ inf }} -m state --state NEW -j DROP
 {% endfor %}

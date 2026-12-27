@@ -242,8 +242,8 @@ involved.
 
 Concretely:
 
-- The Makefile's only job is `cd $(ROLE_DIR) && molecule -c molecule/shared/base.yml $* -s <scenario>`.
-- The `molecule -c .../base.yml` flag (resolved relative to the cwd, which
+- `tests/vm/vm.mk` runs `cd <role> && molecule -c tests/vm/base.yml -c molecule/shared/base.yml <action> -s <scenario>`.
+- The role's `-c molecule/shared/base.yml` (resolved relative to the cwd, which
   is why we cd first) points molecule at the shared base config and
   scenario.
 - The `dependency: name: galaxy` block in `base.yml` installs anything
@@ -504,21 +504,78 @@ before `table ip mpig_filter {` swallowed the preceding newline and produced
 comments untrimmed (`{# … #}`) near top-level statements (see the
 trim_blocks pitfall).
 
+### P15. `iptables_forward_rules`: order, bridges, Docker, families
+
+**Order** (both backends, both families): established/related accept →
+invalid drop → `iptables_docker_ports` (nft, IPv4) →
+`iptables_forwarded_ports` (IPv4) → `iptables_forward_rules` → drop of new
+connections per external interface. The rules only accept, and only
+`ct state new`. With an empty list both templates must render byte-for-byte
+as if the variable did not exist.
+
+**Bridge names.** For frames bridged through `br_netfilter`,
+`iifname`/`oifname` and `-i`/`-o` see the **bridge**, not the port:
+`br_nf_forward_ip()` calls the `NF_INET_FORWARD` hook with
+`brnf_get_logical_dev(...)` as input and `bridge_parent(state->out)` as
+output. Traffic inside `br-ext` is therefore `br-ext` → `br-ext`, and a drop
+on `iifname "br-ext"` hits it. Exception: with
+`bridge-nf-pass-vlan-input-dev=1` the input of a tagged frame is the VLAN
+device on top of the bridge, if there is one. Ports are visible only to
+`-m physdev`. Source (checked on v6.12):
+<https://github.com/torvalds/linux/blob/v6.12/net/bridge/br_netfilter_hooks.c>.
+
+**`br_netfilter` in user namespaces.** Mainline after v7.3 disables it in
+network namespaces owned by a non-initial user namespace; stable has the change
+since v7.3.11. In rootless Podman or LXD the module can be
+loaded while `/proc/sys/net/bridge` is missing and bridged frames skip
+`FORWARD`.
+
+**Docker, scoped iptables backend.** Docker jumps to `DOCKER-USER` from the
+top of `FORWARD`, and `MPIG-DOCKER-USER` drops new connections from external
+interfaces before `MPIG-FORWARD` is reached. IPv4 rules are therefore also
+rendered there as `RETURN`: the packet goes on to Docker's chains and then to
+the accept in `MPIG-FORWARD`. `iptables_forwarded_ports` does not do this.
+Allow lists add up, as they do in nft: a wide forward rule also opens ports
+that `iptables_docker_ports` restricts by source.
+
+**One-family address with `family: both` is an error.** `src_v4` alone would
+leave the IPv6 rule without a source match, so an entry meant to be narrow
+would open IPv6 to everyone. Skipping the IPv6 rule instead would hide that
+`both` was not honoured. For the same reason an address of the family that is
+not rendered, an empty value and an unknown field name are errors.
+
+**Ports in nft.** Repeat the protocol for each port match
+(`tcp sport X tcp dport Y`); `tcp sport X dport Y` does not parse.
+
+Docs: nft(8) on Debian 12
+<https://manpages.debian.org/bookworm/nftables/nft.8.en.html> (META
+EXPRESSIONS, TCP HEADER EXPRESSION, CONNTRACK EXPRESSIONS); iptables(8)
+<https://manpages.debian.org/bookworm/iptables/iptables.8.en.html> (`-i`,
+`-o`, `-s`, `-d`).
+
+### P16. Test on virtual machines, not in containers
+
+Containers isolate the network, not the kernel this role configures. Two
+failures came from the host, not from the role: `br_netfilter` does not work
+in rootless Podman (P15), and the AppArmor profile Ubuntu 26.04 attaches to
+the path `/usr/bin/nc.openbsd` also hit `nc` inside Debian containers. The
+scenarios therefore use the shared VM harness, `tests/vm/`. Do not move them
+back to Podman.
+
 ## Rules for AI agents running Molecule
 
-1. Use the Makefile wrapper at `molecule/Makefile`, not bare `molecule`.
-   The wrapper does ONE thing: `cd $(ROLE_DIR) && molecule -c molecule/shared/base.yml <action> -s <scenario>`.
-   The cd-into-role-dir is what lets ansible-compat auto-discover the
-   collection from `galaxy.yml`. Bare `molecule` invoked from
-   `molecule/<scenario>` will not auto-discover.
+1. Use the targets of `molecule/Makefile` (from `tests/vm/vm.mk`), not bare
+   `molecule`: they start the VMs and pass both base configs. Molecule runs
+   from the role directory, which is what lets ansible-compat auto-discover
+   the collection from `galaxy.yml`.
 2. Activate the project's Ansible venv before make/molecule/ansible commands
    (its path is in your local agent config, not in this repo).
 3. Prefer separate `converge` and `verify` while debugging. Use `test`
    for a final clean run only — it destroys the instance at the end and
    discards artefacts that verify reads from `/tmp/molecule-*` files.
 4. Never run `verify` alone after a `destroy`. The verify play slurps
-   converge-produced artefacts under `/tmp` inside the container; if
-   the container was destroyed (or recreated without re-running
+   converge-produced artefacts under `/tmp` inside the VM; if
+   the VM was destroyed (or recreated without re-running
    converge), verify fails on the slurp before reaching any assertion.
 5. Do not pipe Molecule output through `tail`. Redirect full logs to
    `/tmp`, then inspect with `rg`, `grep`, `sed`, or `less`. Stream the
@@ -527,12 +584,9 @@ trim_blocks pitfall).
 6. Keep the instance alive between debugging iterations. Destroy
    explicitly only when host state is suspect or you need a first-apply
    migration path (the `scoped_migration` scenario needs a clean
-   container; partial state will skip the migration branch).
-7. These scenarios need privileged container features (`SYS_ADMIN`,
-   `NET_ADMIN`, `NET_RAW`) and can fail under restricted sandboxes
-   before Ansible starts. If local sandboxing blocks Podman state or
-   nested netfilter operations, rerun the same Make target with the
-   required approval — don't change the test.
+   VM; partial state will skip the migration branch).
+7. The harness needs libvirt and `/dev/kvm`. If a sandbox blocks them, rerun
+   the same target with the required approval; do not change the test.
 8. Don't run the `gha` scenario locally (if one is added). It targets
    `localhost` and would mutate the dev host.
 
@@ -541,41 +595,44 @@ Run from `roles/iptables/molecule`:
 ```bash
 # activate the project's Ansible venv first (path from your local agent config)
 make help
-make default-podman-converge
-make default-podman-verify
-make scoped-migration-podman-converge
-make scoped-migration-podman-verify
-make nftables-podman-converge
-make nftables-podman-verify
+make default-vm-converge
+make default-vm-verify
+make scoped_migration-vm-converge
+make scoped_migration-vm-verify
+make nftables-vm-converge
+make nftables-vm-verify
 ```
 
 Full final runs:
 
 ```bash
-make default-podman-test
-make scoped-migration-podman-test
-make nftables-podman-test
+make default-vm-test
+make scoped_migration-vm-test
+make nftables-vm-test
+make forward_iptables-vm-test
+make forward_nftables-vm-test
 ```
 
-The Molecule instance name is `molecule-iptables` for all podman
-scenarios. Useful diagnostics while an instance is alive:
+Every scenario has its own `debian13`, `ubuntu2604` and `debian12`. Useful
+diagnostics while they are up:
 
 ```bash
-podman exec molecule-iptables systemctl status mini-pig-firewall.service --no-pager
-podman exec molecule-iptables systemctl status mini-pig-firewall.timer --no-pager
-podman exec molecule-iptables systemctl status nftables.service --no-pager
-podman exec molecule-iptables systemctl status mpig-randomized-snat.service --no-pager
-podman exec molecule-iptables systemctl status mpig-randomized-snat.timer --no-pager
-podman exec molecule-iptables systemctl list-timers --no-pager
-podman exec molecule-iptables nft list ruleset
-podman exec molecule-iptables nft list table ip mpig_filter
-podman exec molecule-iptables nft list table ip mpig_nat
-podman exec molecule-iptables nft list table ip mpig_randomized_snat
-podman exec molecule-iptables iptables -t nat -S
-podman exec molecule-iptables iptables -S
-podman exec molecule-iptables journalctl -u mini-pig-firewall.service -n 100 --no-pager
-podman exec molecule-iptables journalctl -u nftables.service -n 100 --no-pager
-podman exec molecule-iptables cat /var/lib/mini-pig-firewall-backend
+vm() { ssh -F ~/.cache/molecule-vm/iptables-default-*/ssh-config debian13 sudo "$@"; }
+vm systemctl status mini-pig-firewall.service --no-pager
+vm systemctl status mini-pig-firewall.timer --no-pager
+vm systemctl status nftables.service --no-pager
+vm systemctl status mpig-randomized-snat.service --no-pager
+vm systemctl status mpig-randomized-snat.timer --no-pager
+vm systemctl list-timers --no-pager
+vm nft list ruleset
+vm nft list table ip mpig_filter
+vm nft list table ip mpig_nat
+vm nft list table ip mpig_randomized_snat
+vm iptables -t nat -S
+vm iptables -S
+vm journalctl -u mini-pig-firewall.service -n 100 --no-pager
+vm journalctl -u nftables.service -n 100 --no-pager
+vm cat /var/lib/mini-pig-firewall-backend
 ```
 
 ## What this role does
@@ -765,7 +822,7 @@ There are two SNAT mechanisms. Keep them separate.
 
 ### `default`
 
-- Debian 12 (bookworm, nft 1.0.6), podman-in-podman. The bookworm nft
+- Runs on the shared platform matrix, like every scenario. The bookworm nft
   baseline rejects `destroy table` — exercising that version is the
   point.
 - Exercises the scoped iptables backend.
@@ -816,6 +873,15 @@ There are two SNAT mechanisms. Keep them separate.
   so it does not prove behaviour on a direct fresh nft-only host
   without the `iptables` binary.
 
+### `forward_iptables`, `forward_nftables`
+
+- `iptables_forward_rules` on real traffic, one scenario per backend because
+  nft → iptables is refused on one host. Playbooks: `shared/forward_*.yml`,
+  probe tables: `shared/vars/common.yml`.
+- Converge probes the allowed connections with an empty list first (all
+  dropped), verify probes them with the rules. A probe is `open`, `dropped` or
+  an error, so a refused connection does not pass for a drop.
+
 ## Review checklist for future changes
 
 Before approving changes to this role, confirm:
@@ -862,6 +928,9 @@ Before approving changes to this role, confirm:
 - Empty randomized SNAT pool tears down the service, timer, kernel
   table, conf, and unit files cleanly. Stat-then-act on the kernel
   drop (don't rely on parsing nft's error strings).
+- `iptables_forward_rules` render between the invalid drop and the external
+  drop in all four forward chains, plus `RETURN` in `MPIG-DOCKER-USER`; an
+  empty list changes no byte of either template (pitfall P15).
 - `iptables_snat_rules` validation still rejects port-specific rules
   without `protocol`.
 - `validate: '/usr/sbin/nft -c -f %s'` is still present on the
@@ -871,7 +940,7 @@ Before approving changes to this role, confirm:
   start + table re-snapshot) AND a live `systemctl reload
   nftables.service` loop (not static snapshots).
 - The Makefile is still the canonical
-  `cd $(ROLE_DIR) && molecule -c molecule/shared/base.yml ...` — no
+  thin wrapper around `tests/vm/vm.mk` (`cd <role> && molecule …`) — no
   `ANSIBLE_COLLECTIONS_PATH`, no symlinks into `.ansible/collections/`,
   no `GIT_DIR=/dev/null` (pitfall P5).
 - All relevant Molecule scenarios pass through the Makefile wrapper.

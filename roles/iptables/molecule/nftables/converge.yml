@@ -27,6 +27,11 @@
   vars_files:
     - ../shared/vars/common.yml
   tasks:
+    # The role must remove the old persistence package.
+    - name: Install iptables-persistent
+      ansible.builtin.apt:
+        name: iptables-persistent
+
     - name: Record host's default IPv4 interface for verify
       ansible.builtin.copy:
         content: "{{ ansible_facts['default_ipv4']['interface'] }}\n"
@@ -411,6 +416,12 @@
           # branch (`ip daddr X snat to Y` with no `tcp/udp` clause).
           - to_source: "{{ molecule_iptables_snat_no_proto_src }}"
             dst_address: "{{ molecule_iptables_snat_no_proto_addr }}"
+          # src_port and dst_port together.
+          - to_source: "{{ molecule_iptables_snat_both_ports_src }}"
+            protocol: tcp
+            src_port: "{{ molecule_iptables_snat_both_ports_sport }}"
+            dst_port: "{{ molecule_iptables_snat_both_ports_dport }}"
+            dst_address: "{{ molecule_iptables_snat_no_proto_addr }}"
         # Randomized SNAT pool — backend-independent module. Lives in the
         # role's OWN nft table `mpig_randomized_snat` at
         # `priority srcnat - 10`, preempting iptables-nft at `srcnat` by
@@ -738,6 +749,24 @@
         - name: "nft-comma-port"
           nft: true
           ports: [{port: "80,443", protocol: tcp}]
+        - name: "nft-fwdr-colon-range"
+          nft: true
+          fwd_rules: [{input_inf: ext0, protocol: tcp, src_port: "{{ molecule_iptables_range_spec_ipt }}"}]
+        - name: "nft-fwdr-plus-iface"
+          nft: true
+          fwd_rules: [{input_inf: "ext+"}]
+        - name: "nft-fwdr-bare-comma"
+          nft: true
+          fwd_rules: [{input_inf: ext0, family: ipv6, src_v6: "2001:db8:1::/64,2001:db8:2::/64"}]
       loop_control:
         loop_var: neg_case
         label: "{{ neg_case.name }}"
+
+    - name: Stage 6 — Run invalid iptables_forward_rules cases (each must be rejected)
+      ansible.builtin.include_tasks: ../shared/tasks/negative_case.yml
+      vars:
+        neg_case: "{{ {'name': fwd_case.name, 'nft': true, 'fwd_rules': [fwd_case.rule]} }}"
+      loop: "{{ molecule_iptables_forward_rules_invalid }}"
+      loop_control:
+        loop_var: fwd_case
+        label: "{{ fwd_case.name }}"
