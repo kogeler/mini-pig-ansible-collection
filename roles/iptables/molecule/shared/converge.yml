@@ -489,24 +489,30 @@
         - name: "struct-snat-no-protocol"
           nft: false
           snat: [{to_source: "203.0.113.10", dst_port: 443}]
-        - name: "ipt-fwdr-dash-range"
-          nft: false
-          fwd_rules: [{input_inf: ext0, protocol: tcp, dst_port: "{{ molecule_iptables_range_spec_nft }}"}]
-        - name: "ipt-fwdr-star-iface"
-          nft: false
-          fwd_rules: [{output_inf: "ext*"}]
-        - name: "ipt-fwdr-braces"
-          nft: false
-          fwd_rules: [{input_inf: ext0, family: ipv4, dst_v4: "{{ molecule_iptables_multi_src_v4_nft }}"}]
       loop_control:
         loop_var: neg_case
         label: "{{ neg_case.name }}"
 
-    - name: Run invalid iptables_forward_rules cases (each must be rejected)
-      ansible.builtin.include_tasks: tasks/negative_case.yml
+    - name: Run invalid entries of the rule lists (each must be rejected)
+      ansible.builtin.include_tasks: tasks/invalid_rule.yml
       vars:
-        neg_case: "{{ {'name': fwd_case.name, 'nft': false, 'fwd_rules': [fwd_case.rule]} }}"
-      loop: "{{ molecule_iptables_forward_rules_invalid }}"
+        invalid_nft: false
+      loop: "{{ molecule_iptables_rules_invalid + molecule_iptables_rules_invalid_ipt }}"
       loop_control:
-        loop_var: fwd_case
-        label: "{{ fwd_case.name }}"
+        loop_var: invalid
+        label: "{{ invalid.name }}"
+
+    # The first is refused by the parser, the second only by the kernel: a
+    # script with it would leave the host without rules after a reboot.
+    - name: Apply rules iptables refuses (script and live rules must stay)
+      ansible.builtin.include_tasks: tasks/broken_rule.yml
+      vars:
+        live_nft: false
+        broken_task: Render unified firewall apply script
+        broken_file: /usr/local/sbin/mini-pig-firewall-apply
+      loop:
+        - { input_inf: "{{ molecule_iptables_inf_a }}", match: "-m nosuchmatch", action: drop }
+        - { input_inf: "{{ molecule_iptables_inf_a }}", match: "-m owner --uid-owner 0", action: drop }
+      loop_control:
+        loop_var: broken
+        label: "{{ broken.match }}"

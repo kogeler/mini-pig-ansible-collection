@@ -2,8 +2,8 @@
 ##
 ##   <scenario>-vm-<action>
 ##
-## Scenarios: default, nftables, scoped_migration, forward_iptables,
-##            forward_nftables
+## Scenarios: default, nftables, scoped_migration, rules_iptables,
+##            rules_nftables
 ## Actions:   test up prepare converge verify status destroy; `vm-destroy` for all
 ##
 ##   make default-vm-test

@@ -1,0 +1,11 @@
+---
+# The role's live rules without counters, as `_live_ruleset.stdout`.
+- name: Read the live ruleset
+  ansible.builtin.shell:
+    cmd: "{{ _nft if live_nft else _ipt }}"
+    executable: /bin/bash
+  register: _live_ruleset
+  changed_when: false
+  vars:
+    _nft: set -e; for t in 'ip mpig_filter' 'ip6 mpig_filter' 'ip mpig_nat'; do nft -s list table $t; done
+    _ipt: set -eo pipefail; { iptables-save; ip6tables-save; } | sed '/^#/d; s/ \[[0-9:]*\]$//'

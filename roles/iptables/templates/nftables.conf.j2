@@ -17,15 +17,26 @@ Layout mirrors the iptables templates 1:1:
   * `table ip mpig_nat`     ↔ rules.v4 *nat
 The `mpig_` prefix is the ownership boundary.
 -#}
-{# Match part of one iptables_forward_rules entry; unset fields add no clause. #}
-{% macro forward_match(rule, l3, ver) %}
-{% if rule.input_inf is defined %}iifname "{{ rule.input_inf }}" {% endif %}
-{% if rule.output_inf is defined %}oifname "{{ rule.output_inf }}" {% endif %}
-{% if rule['src_' ~ ver] is defined %}{{ l3 }} saddr {{ rule['src_' ~ ver] }} {% endif %}
-{% if rule['dst_' ~ ver] is defined %}{{ l3 }} daddr {{ rule['dst_' ~ ver] }} {% endif %}
-{% if rule.src_port is defined %}{{ rule.protocol }} sport {{ rule.src_port }} {% endif %}
-{% if rule.dst_port is defined %}{{ rule.protocol }} dport {{ rule.dst_port }} {% endif %}
-{% if rule.protocol is defined and rule.src_port is not defined and rule.dst_port is not defined %}meta l4proto {{ rule.protocol }} {% endif %}
+{% macro neg(rule, field) %}{{ '!= ' if field in rule.negate | default([]) else '' }}{% endmacro %}
+{# Match part of one rule of the rule lists; an unset field adds no clause. #}
+{% macro rule_match(rule, l3, ver) %}
+{% if rule.input_inf is defined %}iifname {{ neg(rule, 'input_inf') }}"{{ rule.input_inf }}" {% endif %}
+{% if rule.output_inf is defined %}oifname {{ neg(rule, 'output_inf') }}"{{ rule.output_inf }}" {% endif %}
+{% if rule['src_' ~ ver] is defined %}{{ l3 }} saddr {{ neg(rule, 'src_' ~ ver) }}{{ rule['src_' ~ ver] }} {% endif %}
+{% if rule['dst_' ~ ver] is defined %}{{ l3 }} daddr {{ neg(rule, 'dst_' ~ ver) }}{{ rule['dst_' ~ ver] }} {% endif %}
+{% if rule.src_port is defined %}{{ rule.protocol }} sport {{ neg(rule, 'src_port') }}{{ rule.src_port }} {% endif %}
+{% if rule.dst_port is defined %}{{ rule.protocol }} dport {{ neg(rule, 'dst_port') }}{{ rule.dst_port }} {% endif %}
+{% if rule.icmp_type is defined %}{{ rule.protocol }} type {{ neg(rule, 'icmp_type') }}{{ rule.icmp_type }} {% endif %}
+{% if rule.protocol is defined and rule.src_port is not defined and rule.dst_port is not defined and rule.icmp_type is not defined %}meta l4proto {{ rule.protocol }} {% endif %}
+{% if rule.state | default('new') == 'new' %}ct state new {% endif %}
+{% if rule.match is defined %}{{ rule.match }} {% endif %}
+{% endmacro %}
+{# One rule. The log is a rule of its own: a limit in front of a verdict limits the verdict too, see AGENTS.md P15. #}
+{% macro rule_lines(rule, l3, ver) %}
+{% if rule.log_prefix is defined %}
+        {{ rule_match(rule, l3, ver) }}limit rate {{ iptables_rules_log_limit }} log prefix "{{ rule.log_prefix }}"
+{% endif %}
+        {{ rule_match(rule, l3, ver) }}{{ rule.action | default('accept') }}{% if rule.comment is defined %} comment "{{ rule.comment }}"{% endif %}
 {% endmacro %}
 #!/usr/sbin/nft -f
 
@@ -59,6 +70,9 @@ table ip mpig_filter {
 {% endif %}
         ct state related,established accept
         ct state invalid drop
+{% for rule in iptables_input_rules if rule.family | default('both') != 'ipv6' %}
+{{ rule_lines(rule, 'ip', 'v4') }}
+{% endfor %}
 {% for inf in _iptables_inf_ext_list %}
 {% for port in iptables_ports %}
         iifname "{{ inf }}" ip saddr {{ port.src_v4 | default('0.0.0.0/0') }} {{ port.protocol }} dport {{ port.port }} ct state new accept
@@ -89,7 +103,7 @@ table ip mpig_filter {
 {% endif %}
 {% endfor %}
 {% for rule in iptables_forward_rules if rule.family | default('both') != 'ipv6' %}
-        {{ forward_match(rule, 'ip', 'v4') }}ct state new accept
+{{ rule_lines(rule, 'ip', 'v4') }}
 {% endfor %}
 {% for inf in _iptables_inf_ext_list %}
         iifname "{{ inf }}" ct state new drop
@@ -101,6 +115,9 @@ table ip mpig_filter {
         oif "lo" accept
         ct state related,established accept
         ct state invalid drop
+{% for rule in iptables_output_rules if rule.family | default('both') != 'ipv6' %}
+{{ rule_lines(rule, 'ip', 'v4') }}
+{% endfor %}
 {% if iptables_disable_local_output | bool %}
 {% for inf in _iptables_inf_ext_list %}
         oifname "{{ inf }}" udp sport 67-68 udp dport 67-68 ct state new accept
@@ -136,6 +153,9 @@ table ip6 mpig_filter {
 {% endif %}
         ct state related,established accept
         ct state invalid drop
+{% for rule in iptables_input_rules if rule.family | default('both') != 'ipv4' %}
+{{ rule_lines(rule, 'ip6', 'v6') }}
+{% endfor %}
 {% for inf in _iptables_inf_ext_list %}
 {% for port in iptables_ports %}
 {% if not ((port.skip_v6 | default(false)) | bool) %}
@@ -156,7 +176,7 @@ table ip6 mpig_filter {
         ct state related,established accept
         ct state invalid drop
 {% for rule in iptables_forward_rules if rule.family | default('both') != 'ipv4' %}
-        {{ forward_match(rule, 'ip6', 'v6') }}ct state new accept
+{{ rule_lines(rule, 'ip6', 'v6') }}
 {% endfor %}
 {% for inf in _iptables_inf_ext_list %}
         iifname "{{ inf }}" ct state new drop
@@ -168,6 +188,9 @@ table ip6 mpig_filter {
         oif "lo" accept
         ct state related,established accept
         ct state invalid drop
+{% for rule in iptables_output_rules if rule.family | default('both') != 'ipv4' %}
+{{ rule_lines(rule, 'ip6', 'v6') }}
+{% endfor %}
         udp dport 547 limit rate 10/minute accept
         udp dport 547 drop
 {% if iptables_disable_local_output | bool %}

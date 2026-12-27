@@ -1,0 +1,252 @@
+---
+# Topology, rules and probes of the rules_* scenarios. Values that differ
+# between the backends branch on molecule_iptables_rules_nft (inventory).
+
+molecule_iptables_rules_dir: /opt/molecule-iptables
+molecule_iptables_rules_ports: "14001-14030"
+
+# port: the host end of a veth pair, `peer_br` is the end in the netns.
+molecule_iptables_rules_bridges:
+  - { bridge: br-ext, port: br_port_a, netns: ipt_br_a }
+  - { bridge: br-ext, port: br_port_b, netns: ipt_br_b }
+  - { bridge: lab-a, port: lab_port_a, netns: ipt_lab_a }
+  - { bridge: lab-a, port: lab_port_b, netns: ipt_lab_b }
+  - { bridge: lab-mgmt, port: lab_port_m, netns: ipt_lab_mgmt }
+
+# Endpoints of the probes. a and b are behind the external ext0 and ext1. `extra`
+# addresses are never picked as a source by the kernel.
+molecule_iptables_rules_hosts:
+  host_a: { netns: "", dev: ext0, v4: 192.0.2.1, v6: "2001:db8:a::1" }
+  a: { netns: ipt_extns_a, dev: peer_a, v4: 192.0.2.2, v6: "2001:db8:a::2", via: host_a }
+  a_alt: { netns: ipt_extns_a, dev: peer_a, v4: 192.0.2.3, v6: "2001:db8:a::3", extra: true }
+  host_b: { netns: "", dev: ext1, v4: 198.51.100.1, v6: "2001:db8:b::1" }
+  b: { netns: ipt_extns_b, dev: peer_b, v4: 198.51.100.2, v6: "2001:db8:b::2", via: host_b }
+  b_alt: { netns: ipt_extns_b, dev: peer_b, v4: 198.51.100.3, v6: "2001:db8:b::3", extra: true }
+  host_b_private: { netns: "", dev: ext1, v4: 192.168.77.1, v6: "fd77:b::1", extra: true }
+  b_private: { netns: ipt_extns_b, dev: peer_b, v4: 192.168.77.2, v6: "fd77:b::2", extra: true }
+  host_br: { netns: "", dev: br-ext, v4: 203.0.113.1, v6: "2001:db8:c::1" }
+  br_a: { netns: ipt_br_a, dev: peer_br, v4: 203.0.113.2, v6: "2001:db8:c::2", via: host_br }
+  br_b: { netns: ipt_br_b, dev: peer_br, v4: 203.0.113.3, v6: "2001:db8:c::3", via: host_br }
+  host_lab: { netns: "", dev: lab-a, v4: 10.77.1.1, v6: "fd77:a::1" }
+  lab_a: { netns: ipt_lab_a, dev: peer_br, v4: 10.77.1.2, v6: "fd77:a::2", via: host_lab }
+  lab_b: { netns: ipt_lab_b, dev: peer_br, v4: 10.77.1.3, v6: "fd77:a::3", via: host_lab }
+  host_mgmt: { netns: "", dev: lab-mgmt, v4: 172.20.77.1, v6: "fd77:e::1" }
+  mgmt: { netns: ipt_lab_mgmt, dev: peer_br, v4: 172.20.77.2, v6: "fd77:e::2", via: host_mgmt }
+
+# -- Allow rules only, as in 1.5.0 --------------------------------------------
+
+molecule_iptables_rules_allow:
+  # Every field except src_port.
+  - input_inf: ext0
+    output_inf: ext1
+    src_v4: 192.0.2.2
+    dst_v4: 198.51.100.2
+    src_v6: "2001:db8:a::2"
+    dst_v6: "2001:db8:b::2"
+    protocol: tcp
+    dst_port: 14001
+  # Ingress interface only, both ports.
+  - { input_inf: ext0, protocol: udp, src_port: 15001, dst_port: 14003 }
+  # Egress interface only.
+  - { output_inf: ext1, protocol: tcp, dst_port: 14004 }
+  # One family, no other restriction.
+  - { input_inf: br-ext, output_inf: br-ext, family: ipv6 }
+  # Protocol without a port; matches no test traffic.
+  - { output_inf: dummy-out, family: ipv4, protocol: udp }
+
+# Dropped without the rules, open with them.
+molecule_iptables_rules_allow_open:
+  - { from: a, to: b, port: 14001 }
+  - { from: a, to: b, port: 14003, proto: udp, sport: 15001 }
+  - { from: a, to: b, port: 14004 }
+  - { from: br_a, to: br_b, port: 14001, family: 6 }
+
+# Dropped with the rules too.
+molecule_iptables_rules_allow_dropped:
+  - { from: a, to: b, port: 14002 }
+  - { from: a_alt, to: b, port: 14001 }
+  - { from: a, to: b_alt, port: 14001 }
+  - { from: a, to: b, port: 14001, proto: udp }
+  - { from: a, to: b, port: 14003, proto: udp }
+  - { from: b, to: a, port: 14003, proto: udp, sport: 15001 }
+  - { from: b, to: a, port: 14004 }
+  - { from: a, to: host_a, port: 14001 }
+  - { from: br_a, to: br_b, port: 14001, family: 4 }
+  - { from: br_a, to: host_br, port: 14001 }
+
+# Opened with the rules above, must outlive the drops below.
+molecule_iptables_rules_held:
+  - { name: input, from: a, to: host_a, port: 14020 }
+  - { name: forward, from: a, to: b, port: 14001 }
+  - { name: output, from: host_b, to: b, port: 14001 }
+
+# -- Every other field, on every chain ----------------------------------------
+# iptables: new connections forwarded over IPv4 get past MPIG-FORWARD here, so
+# the IPv4 verdicts are those of MPIG-DOCKER-USER.
+
+molecule_iptables_rules_all_input:
+  - { input_inf: ext0, protocol: tcp, dst_port: 14020, state: any, action: drop }
+  - { input_inf: ext0, protocol: tcp, dst_port: 14002, comment: "molecule: input" }
+  # Above iptables_ports, which open 14003.
+  - { input_inf: ext0, src_v4: 192.0.2.3, src_v6: "2001:db8:a::3", protocol: tcp, dst_port: 14003, action: drop }
+  - { input_inf: ext0, protocol: tcp, dst_port: 14004, action: reject }
+  - { input_inf: ext0, family: ipv4, protocol: icmp, icmp_type: echo-request }
+  - { input_inf: ext0, family: ipv6, protocol: icmpv6, icmp_type: echo-request }
+
+molecule_iptables_rules_all_forward:
+  - { input_inf: ext0, protocol: tcp, dst_port: 14001, state: any, action: drop }
+  # The first match decides.
+  - { input_inf: ext0, protocol: tcp, dst_port: 14002 }
+  - { input_inf: ext0, protocol: tcp, dst_port: 14002, action: drop }
+  - { input_inf: ext0, protocol: tcp, dst_port: 14003, action: drop }
+  - { input_inf: ext0, protocol: tcp, dst_port: 14003 }
+  - { input_inf: ext0, protocol: tcp, dst_port: 14004, action: reject, comment: "molecule: forward" }
+  - { input_inf: ext0, protocol: udp, dst_port: 14004, action: reject }
+  # One rule per field `negate` takes.
+  - input_inf: ext0
+    src_v4: 192.0.2.3
+    src_v6: "2001:db8:a::3"
+    protocol: tcp
+    dst_port: 14005
+    negate: [src_v4, src_v6]
+  - input_inf: ext0
+    dst_v4: 198.51.100.3
+    dst_v6: "2001:db8:b::3"
+    protocol: tcp
+    dst_port: 14006
+    negate: [dst_v4, dst_v6]
+  - { input_inf: ext1, output_inf: ext0, protocol: tcp, dst_port: 14007, negate: [dst_port] }
+  - { input_inf: ext1, output_inf: ext0, protocol: udp, src_port: 15001, negate: [src_port] }
+  - { input_inf: ext1, output_inf: lab-a, protocol: tcp, dst_port: 14008, negate: [input_inf] }
+  - { input_inf: ext0, output_inf: ext1, protocol: tcp, dst_port: 14009, negate: [output_inf] }
+  - { input_inf: ext1, family: ipv4, protocol: icmp, icmp_type: echo-request, negate: [icmp_type] }
+  - { input_inf: ext0, family: ipv4, protocol: icmp, icmp_type: echo-request }
+  - { input_inf: ext0, family: ipv6, protocol: icmpv6, icmp_type: echo-request }
+  # UDP by its number.
+  - { input_inf: ext0, output_inf: lab-a, protocol: 17 }
+  # Neighbour discovery inside a bridge is `untracked`: accepting only `new`
+  # ahead of such a drop is not enough.
+  - { input_inf: br-ext, output_inf: br-ext, family: ipv6 }
+  - { input_inf: br-ext, output_inf: br-ext, family: ipv6, state: any, action: drop }
+  - { input_inf: lab-a, output_inf: lab-a, family: ipv6, state: any }
+  - { input_inf: lab-a, output_inf: lab-a, family: ipv6, state: any, action: drop }
+  - { input_inf: lab-a, output_inf: ext1, protocol: tcp, dst_port: 14010, action: drop }
+  - { input_inf: lab-a, output_inf: ext1, protocol: tcp, dst_port: 14011, action: reject }
+  - { input_inf: ext0, protocol: tcp, dst_port: 14012, log_prefix: "mpig-accept: " }
+  - { input_inf: ext0, family: ipv4, protocol: udp, dst_port: 14013, action: drop, log_prefix: "mpig-drop4: " }
+  - { input_inf: ext0, family: ipv6, protocol: udp, dst_port: 14013, action: drop, log_prefix: "mpig-drop6: " }
+
+molecule_iptables_rules_all_output:
+  - { output_inf: ext1, protocol: tcp, dst_port: 14001, state: any, action: drop }
+  - { output_inf: ext1, protocol: tcp, dst_port: 14003, action: drop }
+  - { output_inf: ext1, protocol: tcp, dst_port: 14004, action: reject, comment: "molecule: output" }
+  - output_inf: ext1
+    protocol: tcp
+    dst_port: 14005
+    match: "{{ 'meta skuid 65534' if molecule_iptables_rules_nft else '-m owner --uid-owner 65534' }}"
+    action: reject
+  # Above iptables_disable_local_output.
+  - { output_inf: ext1, protocol: tcp, dst_port: 14006 }
+
+molecule_iptables_rules_all_probes:
+  - { from: a, to: host_a, port: 14020, want: dropped }
+  - { from: a, to: host_a, port: 14002, want: open }
+  - { from: a, to: host_a, port: 14003, want: open }
+  - { from: a_alt, to: host_a, port: 14003, want: dropped }
+  - { from: a, to: host_a, port: 14004, want: rejected }
+  - { from: a, to: host_a, port: 14005, want: dropped }
+  - { from: a, to: host_a, proto: icmp, want: open }
+  - { from: b, to: host_b, proto: icmp, want: dropped }
+
+  - { from: a, to: b, port: 14001, want: dropped }
+  - { from: a, to: b, port: 14002, want: open }
+  - { from: a, to: b, port: 14003, want: dropped }
+  - { from: a, to: b, port: 14004, want: rejected }
+  - { from: a, to: b, port: 14004, proto: udp, want: rejected }
+  - { from: a, to: b, port: 14005, want: open }
+  - { from: a_alt, to: b, port: 14005, want: dropped }
+  - { from: a, to: b, port: 14006, want: open }
+  - { from: a, to: b_alt, port: 14006, want: dropped }
+  - { from: b, to: a, port: 14007, want: dropped }
+  - { from: b, to: a, port: 14008, want: open }
+  - { from: b, to: a, port: 14008, proto: udp, want: open }
+  - { from: b, to: a, port: 14008, proto: udp, sport: 15001, want: dropped }
+  - { from: a, to: lab_a, port: 14008, want: open }
+  - { from: b, to: lab_a, port: 14008, want: dropped }
+  - { from: a, to: lab_a, port: 14009, want: open }
+  - { from: a, to: b, port: 14009, want: dropped }
+  - { from: a, to: b, proto: icmp, want: open }
+  - { from: b, to: a, proto: icmp, want: dropped }
+  - { from: a, to: lab_a, port: 14010, proto: udp, want: open }
+  - { from: a, to: lab_a, port: 14010, want: dropped }
+  - { from: br_a, to: br_b, port: 14001, family: 6, timeout: 8, want: unreachable }
+  - { from: lab_a, to: lab_b, port: 14001, family: 6, want: open }
+  - { from: lab_a, to: b, port: 14010, want: dropped }
+  - { from: lab_a, to: b, port: 14011, want: rejected }
+  - { from: lab_a, to: b, port: 14001, want: open }
+  - { from: a, to: b, port: 14012, want: open }
+  - { from: a, to: b, port: 14013, proto: udp, repeat: 20, want: dropped }
+
+  - { from: host_b, to: b, port: 14001, want: dropped }
+  - { from: host_b, to: b, port: 14002, want: open }
+  - { from: host_b, to: b, port: 14003, want: dropped }
+  - { from: host_b, to: b, port: 14004, want: rejected }
+  - { from: host_b, to: b, port: 14005, want: open }
+  - { from: host_b, to: b, port: 14005, uid: 65534, want: rejected }
+  - { from: host_b_private, to: b_private, port: 14006, want: open }
+  - { from: host_b_private, to: b_private, port: 14007, want: rejected }
+
+# -- The README example: clusters behind internal bridges ----------------------
+# 14021 and 14022 stand for DNS and DHCP, 14023 for an API on the host.
+
+molecule_iptables_rules_lab: "lab-{{ '*' if molecule_iptables_rules_nft else '+' }}"
+molecule_iptables_rules_private_v4: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+molecule_iptables_rules_lab_udp:
+  "{{ ['{ 14021, 14022 }'] if molecule_iptables_rules_nft else [14021, 14022] }}"
+
+molecule_iptables_rules_example_input: >-
+  {{ molecule_iptables_rules_lab_udp
+    | map('community.general.dict_kv', 'dst_port')
+    | map('combine', {'input_inf': molecule_iptables_rules_lab, 'protocol': 'udp'}) | list
+    + molecule_iptables_rules_example_input_rest }}
+molecule_iptables_rules_example_input_rest:
+  - { input_inf: "{{ molecule_iptables_rules_lab }}", protocol: tcp, dst_port: 14021 }
+  - { input_inf: "{{ molecule_iptables_rules_lab }}", family: ipv6, protocol: icmpv6 }
+  - { input_inf: lab-mgmt, protocol: tcp, dst_port: 14023 }
+  - { input_inf: "{{ molecule_iptables_rules_lab }}", action: drop }
+
+molecule_iptables_rules_example_forward:
+  - { input_inf: br-ext, output_inf: br-ext, family: ipv6 }
+  - { input_inf: "{{ molecule_iptables_rules_lab }}", output_inf: "{{ molecule_iptables_rules_lab }}" }
+  - input_inf: "{{ molecule_iptables_rules_lab }}"
+    family: ipv4
+    dst_v4: >-
+      {{ '{ ' ~ molecule_iptables_rules_private_v4 | join(', ') ~ ' }' if molecule_iptables_rules_nft
+        else molecule_iptables_rules_private_v4 | join(',') }}
+    action: drop
+  - { input_inf: "{{ molecule_iptables_rules_lab }}", family: ipv6, dst_v6: "fc00::/7", action: drop }
+
+molecule_iptables_rules_example_probes:
+  - { from: br_a, to: br_b, port: 14001, family: 6, want: open }
+  - { from: br_a, to: br_b, port: 14001, family: 4, want: dropped }
+  # Inside one bridge, from bridge to bridge, out to public and private addresses.
+  - { from: lab_a, to: lab_b, port: 14001, want: open }
+  - { from: lab_a, to: lab_b, port: 14001, proto: udp, want: open }
+  - { from: mgmt, to: lab_a, port: 14001, want: open }
+  - { from: lab_a, to: b, port: 14001, want: open }
+  - { from: lab_a, to: b_private, port: 14001, want: dropped }
+  - { from: mgmt, to: b_private, port: 14001, want: dropped }
+  - { from: a, to: lab_a, port: 14001, want: dropped }
+  # The host.
+  - { from: lab_a, to: host_lab, port: 14021, want: open }
+  - { from: lab_a, to: host_lab, port: 14021, proto: udp, want: open }
+  - { from: lab_a, to: host_lab, port: 14022, proto: udp, want: open }
+  - { from: lab_a, to: host_lab, port: 14022, want: dropped }
+  - { from: lab_a, to: host_lab, port: 14023, want: dropped }
+  - { from: lab_a, to: host_b, port: 14001, want: dropped }
+  - { from: lab_a, to: host_lab, proto: icmp, family: 6, want: open }
+  - { from: lab_a, to: host_lab, proto: icmp, family: 4, want: dropped }
+  - { from: mgmt, to: host_mgmt, port: 14021, want: open }
+  - { from: mgmt, to: host_mgmt, port: 14023, want: open }
+  - { from: mgmt, to: host_mgmt, port: 14022, want: dropped }
+  - { from: host_lab, to: lab_a, port: 14001, want: open }

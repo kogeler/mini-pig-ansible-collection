@@ -1,0 +1,25 @@
+---
+# Validation must refuse `invalid`, an entry of molecule_iptables_rules_invalid*.
+- name: "invalid: {{ invalid.name }}"
+  vars:
+    _list: "{{ invalid.list | default('forward') }}"
+  block:
+    - name: "invalid: validate — {{ invalid.name }}"
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.iptables
+        tasks_from: validate
+      vars:
+        iptables_use_nftables: "{{ invalid_nft }}"
+        iptables_input_rules: "{{ [invalid.rule] if _list == 'input' else [] }}"
+        iptables_forward_rules: "{{ [invalid.rule] if _list == 'forward' else [] }}"
+        iptables_output_rules: "{{ [invalid.rule] if _list == 'output' else [] }}"
+
+    - name: "invalid: accepted — {{ invalid.name }}"
+      ansible.builtin.fail:
+        msg: "validation accepted {{ invalid.rule }}"
+  rescue:
+    # Any other failure would pass for a refusal.
+    - name: "invalid: check that validation refused it — {{ invalid.name }}"
+      ansible.builtin.assert:
+        that: "'| validate |' in ansible_failed_task.name"
+        quiet: true

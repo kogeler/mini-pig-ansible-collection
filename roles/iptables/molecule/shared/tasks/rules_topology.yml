@@ -1,0 +1,105 @@
+---
+# Topology of the rules_* scenarios on top of tasks/prepare.yml: bridges with a
+# netns behind each port, addresses and routes of molecule_iptables_rules_hosts,
+# and a service that answers on every probed port everywhere.
+
+- name: "rules: check that bridged frames pass the host's netfilter"
+  ansible.builtin.command:
+    cmd: sysctl -n net.bridge.bridge-nf-call-iptables net.bridge.bridge-nf-call-ip6tables
+  register: _rules_bridge_nf
+  changed_when: false
+  failed_when: _rules_bridge_nf.stdout_lines != ['1', '1']
+
+# IPv6 routing is left to the host owner by the role. The kernel limits ICMP
+# errors: part of the `reject` probes would look dropped.
+- name: "rules: set the sysctls"
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_set: true
+  loop:
+    - { name: net.ipv6.conf.all.forwarding, value: "1" }
+    - { name: net.ipv4.icmp_ratelimit, value: "0" }
+    - { name: net.ipv6.icmp.ratelimit, value: "0" }
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: "rules: create the bridges"
+  ansible.builtin.command:
+    cmd: "ip link add {{ item }} type bridge"
+    creates: "/sys/class/net/{{ item }}"
+  loop: "{{ molecule_iptables_rules_bridges | map(attribute='bridge') | unique }}"
+
+- name: "rules: create the netns"
+  ansible.builtin.command:
+    cmd: "ip netns add {{ item.netns }}"
+    creates: "/var/run/netns/{{ item.netns }}"
+  loop: "{{ molecule_iptables_rules_bridges }}"
+  loop_control:
+    label: "{{ item.netns }}"
+
+- name: "rules: create the bridge ports"
+  ansible.builtin.command:
+    cmd: "ip link add {{ item.port }} type veth peer name peer_br netns {{ item.netns }}"
+    creates: "/sys/class/net/{{ item.port }}"
+  loop: "{{ molecule_iptables_rules_bridges }}"
+  loop_control:
+    label: "{{ item.port }}"
+
+# Changes nothing when repeated. preferred_lft 0: an answer must not leave from
+# an extra address.
+- name: "rules: set links, addresses and routes"
+  ansible.builtin.command:
+    cmd: "ip {{ '-n ' ~ item if item else '' }} -batch -"
+    stdin: |
+      {% if not item %}
+      {% for b in molecule_iptables_rules_bridges %}
+      link set {{ b.bridge }} up
+      link set {{ b.port }} master {{ b.bridge }} up
+      {% endfor %}
+      {% endif %}
+      link set lo up
+      {% for h in _hosts %}
+      link set {{ h.dev }} up
+      addr replace {{ h.v4 }}/24 dev {{ h.dev }}
+      addr replace {{ h.v6 }}/64 dev {{ h.dev }} nodad {{ 'preferred_lft 0' if h.extra | default(false) else '' }}
+      {% endfor %}
+      {% for h in _hosts if h.via is defined %}
+      route replace default via {{ molecule_iptables_rules_hosts[h.via].v4 }}
+      route replace default via {{ molecule_iptables_rules_hosts[h.via].v6 }}
+      {% endfor %}
+  changed_when: false
+  loop: "{{ molecule_iptables_rules_hosts.values() | map(attribute='netns') | unique }}"
+  loop_control:
+    label: "{{ item | default('host', true) }}"
+  vars:
+    _hosts: "{{ molecule_iptables_rules_hosts.values() | selectattr('netns', 'equalto', item) | list }}"
+
+- name: "rules: create the directory for the test tool"
+  ansible.builtin.file:
+    path: "{{ molecule_iptables_rules_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: "rules: install the test tool"
+  ansible.builtin.copy:
+    src: nettest.py
+    dest: "{{ molecule_iptables_rules_dir }}/nettest.py"
+    mode: "0644"
+
+- name: "rules: install the answering service"
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/molecule-answer.service
+    mode: "0644"
+    content: |
+      [Service]
+      Type=notify
+      ExecStart=/usr/bin/python3 {{ molecule_iptables_rules_dir }}/nettest.py serve {{ _netns | join(',') }} {{ molecule_iptables_rules_ports }}
+  vars:
+    _netns: "{{ molecule_iptables_rules_hosts.values() | map(attribute='netns') | unique | sort }}"
+
+- name: "rules: start the answering service"
+  ansible.builtin.systemd:
+    name: molecule-answer.service
+    state: restarted
+    daemon_reload: true

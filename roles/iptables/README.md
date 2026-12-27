@@ -29,7 +29,7 @@ against RFC1918 / ULA destinations.
 - Per-port `INPUT` allow list with optional source CIDR restriction and IPv6 skip
 - `DOCKER-USER` chain rendered automatically when `docker.service` is present, so containers published with `-p` are not exposed past the firewall
 - DNAT + matching `FORWARD` allow via `iptables_forwarded_ports` (with a FORWARD-only variant when `dst_*` is omitted)
-- `FORWARD` allow list for IPv4 and IPv6 via `iptables_forward_rules`, matched by interface, address, protocol and port
+- Ordered accept / drop / reject rules for `INPUT`, `FORWARD` and `OUTPUT`, IPv4 and IPv6, via `iptables_input_rules`, `iptables_forward_rules` and `iptables_output_rules`
 - Static SNAT rules via `iptables_snat_rules` (rendered ahead of the masquerade block in `MPIG-POSTROUTING` (scoped iptables backend) / `chain postrouting` of `table ip mpig_nat` (nftables backend))
 - Randomized SNAT pool over multiple external IPs via a native nft chain
   in its own table (`table ip mpig_randomized_snat`) at
@@ -108,6 +108,8 @@ backend you selected with `iptables_use_nftables`:
 | Port range | colon: `60000:61000` | dash: `60000-61000` |
 | Multiple ports in one entry | not supported — use one `iptables_ports` entry per port | nft set: `{ 80, 443 }` |
 | Interface wildcard | trailing `+`: `eth+` | trailing `*`: `eth*` |
+| Multiple ICMP types in one rule | not supported — use one rule per type | nft set: `{ echo-request, echo-reply }` |
+| `match` of a rule | options: `-m owner --uid-owner 1000` | expression: `meta skuid 1000` |
 
 A single CIDR, single port, or plain interface name is identical on both
 backends — only multi-value / range / wildcard forms differ. Using the wrong
@@ -161,40 +163,66 @@ Each entry supports:
 
 DNAT entries also add a matching `MASQUERADE` rule on `POSTROUTING` for the destination address, so return traffic is rewritten correctly.
 
-### Forward allow rules
+### Rule lists
 
 | Variable | Default | Description |
 |---|---|---|
-| `iptables_forward_rules` | `[]` | Allow rules for new connections in `FORWARD`, IPv4 and IPv6. Placed after the established/related accept and the invalid drop, before the drop of new connections from the external interfaces |
+| `iptables_input_rules` | `[]` | Rules for connections to the host (`INPUT`) |
+| `iptables_forward_rules` | `[]` | Rules for connections through the host (`FORWARD`) |
+| `iptables_output_rules` | `[]` | Rules for connections from the host (`OUTPUT`) |
+| `iptables_rules_log_limit` | `10/minute` | How often one rule with `log_prefix` writes to the kernel log: `<number>/<second\|minute\|hour\|day>`, with a burst of 5 |
 
-Each entry supports:
+A list is checked from top to bottom and the first match decides. A connection that no rule matches goes on to the rest of the chain: it is dropped on the interfaces of `iptables_inf_ext` and accepted on the others.
+
+The rules decide on new connections only. An established connection is accepted above them, so adding a `drop` does not cut it.
+
+All three lists take the same fields. An omitted field is not matched on:
 
 | Field | Default | Description |
 |---|---|---|
-| `input_inf` | unset | Ingress interface. At least one of `input_inf` / `output_inf` is required |
-| `output_inf` | unset | Egress interface |
+| `input_inf` | unset | Ingress interface, a name or a prefix with the wildcard of the backend. Required in `iptables_input_rules`, not allowed in `iptables_output_rules` |
+| `output_inf` | unset | Egress interface. Required in `iptables_output_rules`, not allowed in `iptables_input_rules`. `iptables_forward_rules` need at least one of the two |
 | `family` | `both` | `ipv4`, `ipv6` or `both` |
-| `src_v4`, `dst_v4` | unset | IPv4 source / destination restriction |
-| `src_v6`, `dst_v6` | unset | IPv6 source / destination restriction |
-| `protocol` | unset | `tcp` or `udp`. Required when `src_port` or `dst_port` is set |
-| `src_port`, `dst_port` | unset | Source / destination port |
+| `src_v4`, `dst_v4` | unset | IPv4 source / destination |
+| `src_v6`, `dst_v6` | unset | IPv6 source / destination |
+| `protocol` | unset | Protocol name in lower case or its number. `icmp` needs `family: ipv4`, `icmpv6` needs `family: ipv6` |
+| `src_port`, `dst_port` | unset | Source / destination port, with `protocol` `tcp`, `udp` or `sctp` |
+| `icmp_type` | unset | ICMP type, with `protocol` `icmp` or `icmpv6` |
+| `negate` | unset | List of fields of this rule to match inverted: interfaces, addresses, ports, `icmp_type`. Scoped iptables cannot invert a list of addresses: decide on them in a rule above |
+| `state` | `new` | `new` or `any`. `any` also matches packets connection tracking does not follow, such as IPv6 neighbour discovery |
+| `match` | unset | One more condition in the syntax of the backend, inserted as it is |
+| `action` | `accept` | `accept`, `drop` or `reject` (ICMP port unreachable) |
+| `comment` | unset | Shown in the live ruleset, up to 128 characters |
+| `log_prefix` | unset | Log the matching packets with this prefix, up to 29 characters. Put a space at the end |
 
-An omitted field is not matched on. The role rejects unknown field names, empty values, a bare `+` / `*` interface, and address restrictions that do not cover every rendered family: with `both`, set `src_v4` together with `src_v6` and `dst_v4` together with `dst_v6` (`0.0.0.0/0` or `::/0` for "any"), or narrow `family`.
+The role refuses unknown fields, empty values and a bare `+` / `*` interface. It also refuses addresses that do not cover every rendered family: with `family: both`, set `src_v4` together with `src_v6` and `dst_v4` together with `dst_v6` (`0.0.0.0/0` or `::/0` for "any"), or narrow `family`.
 
-How it differs from `iptables_forwarded_ports`:
+`match` covers what has no field of its own: packet marks, MAC addresses, the owner of a process, TCP flags, a rate limit of the rule. The role checks its characters only; iptables or nft check the rest before anything is applied. With `family: both` it goes into the rules of both families. A named `hashlimit` on the scoped iptables backend keeps the rate it was created with: change its name together with the rate.
 
-| | `iptables_forwarded_ports` | `iptables_forward_rules` |
-|---|---|---|
-| Purpose | Publish a port, optionally with DNAT and `MASQUERADE` | Allow forwarding only, NAT is never touched |
-| Families | IPv4 | IPv4 and IPv6 |
-| Match | Ingress interface, protocol and port (all required) | Any combination of the fields above |
-| Docker host, scoped iptables backend | Not added to `DOCKER-USER`, so the drop there still applies on external interfaces | IPv4 rules are also added to `MPIG-DOCKER-USER` as `RETURN` |
+#### Order of the chains
 
-The allow lists add up: a connection passes if any of them matches. A wide forward rule therefore also opens published container ports, including those `iptables_docker_ports` restricts by source. Set `dst_v4` / `dst_v6` or `output_inf` to keep it narrow.
+| | `INPUT` | `FORWARD` | `OUTPUT` |
+|---|---|---|---|
+| 1 | `lo` accepted | | `lo` accepted |
+| 2 | IPv6: neighbour discovery and MLD accepted | | |
+| 3 | echo-request limit, if ping is enabled | | |
+| 4 | established accepted, invalid dropped | established accepted, invalid dropped | established accepted, invalid dropped |
+| 5 | | IPv4: `iptables_docker_ports` (nftables backend), `iptables_forwarded_ports` | |
+| 6 | **`iptables_input_rules`** | **`iptables_forward_rules`** | **`iptables_output_rules`** |
+| 7 | per external interface: `iptables_ports`, echo-reply limit, DHCP, drop of new connections | per external interface: drop of new connections | IPv6: DHCPv6 limit; per external interface: `iptables_disable_local_output` |
 
-These rules never open the host itself (`INPUT`). They also do not override drops made by other firewall managers, such as Docker's own `FORWARD` policy next to the nftables backend.
+So an input rule can close a port that `iptables_ports` opens, SSH included, and an output rule can open an exception to `iptables_disable_local_output`.
 
-Routing IPv6 needs `net.ipv6.conf.all.forwarding=1`. The role does not set it; the host owner does. Traffic that stays inside one bridge does not need it. Bridged frames reach `FORWARD` only while `br_netfilter` is active, and rules then match the bridge name, not its ports.
+#### What to know
+
+- **`drop` is final on the nftables backend, not on scoped iptables.** The `MPIG-*` chains hang at the end of `INPUT`, `FORWARD` and `OUTPUT`: a packet that Docker, libvirt or kube-proxy accepts above them never gets there. The nftables tables see every packet, whatever other tables accepted. An `accept` never overrides a drop made by somebody else.
+- **Docker, scoped iptables backend.** IPv4 forward rules are also rendered into `MPIG-DOCKER-USER`, which runs before Docker's own chains: `drop` and `reject` as they are, `accept` as a return to Docker's chains. An `accept` with `log_prefix` is logged only if Docker does not accept the packet first.
+- **Do not mix `iptables_docker_ports` with a drop of the same traffic.** They are checked before the forward rules on nftables and after them on scoped iptables. Write such ports as forward rules. With accept rules only the order does not matter: a port is open if either list opens it, also to sources `iptables_docker_ports` does not name.
+- **Bridges.** Bridged frames reach `FORWARD` only while `br_netfilter` is active, and rules then match the bridge, not its ports. IPv6 neighbour discovery inside the bridge passes there too. A `drop` with `state: any` needs an `accept` with `state: any` above it, or IPv6 inside the bridge stops working.
+- **`reject` under load looks like `drop`.** The kernel limits ICMP errors (`net.ipv4.icmp_ratelimit`).
+- **Routing.** IPv6 needs `net.ipv6.conf.all.forwarding=1`. The role does not set it; the host owner does. Traffic inside one bridge does not need it.
+
+`iptables_forwarded_ports` stays the way to publish a port with DNAT. The rule lists never touch NAT.
 
 ### Static SNAT
 
@@ -326,7 +354,7 @@ iptables_forwarded_ports:
     src_v4: 10.0.0.0/8
 ```
 
-### Forward allow — traffic inside an external bridge
+### Traffic inside an external bridge
 
 The bridge is listed in `iptables_inf_ext` to close the host, while the machines behind it stay reachable:
 
@@ -338,7 +366,7 @@ iptables_forward_rules:
     family: ipv6
 ```
 
-### Forward allow — only HTTPS to one internal range
+### Only HTTPS to one internal range
 
 ```yaml
 iptables_forward_rules:
@@ -348,6 +376,60 @@ iptables_forward_rules:
     dst_v6: "2001:db8:42::/64"
     protocol: tcp
     dst_port: 443
+```
+
+### Clusters behind internal bridges
+
+Every bridge is named `lab-*`. The machines behind them reach each other and public addresses, but no other private address. On the host they reach DNS and DHCP, and from `lab-mgmt` also an API. A new bridge needs no new rule. nftables backend:
+
+```yaml
+iptables_forward_rules:
+  - {input_inf: "lab-*", output_inf: "lab-*"}
+  - input_inf: "lab-*"
+    family: ipv4
+    dst_v4: "{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 }"
+    action: drop
+  - {input_inf: "lab-*", family: ipv6, dst_v6: "fc00::/7", action: drop}
+iptables_input_rules:
+  - {input_inf: "lab-*", protocol: udp, dst_port: "{ 53, 67, 547 }"}
+  - {input_inf: "lab-*", protocol: tcp, dst_port: 53}
+  - {input_inf: "lab-*", family: ipv6, protocol: icmpv6}
+  - {input_inf: "lab-mgmt", protocol: tcp, dst_port: 8443}
+  - {input_inf: "lab-*", action: drop}
+```
+
+The same on scoped iptables: `lab-+` for the bridges, a bare list of addresses, one rule per port:
+
+```yaml
+iptables_forward_rules:
+  - {input_inf: "lab-+", output_inf: "lab-+"}
+  - input_inf: "lab-+"
+    family: ipv4
+    dst_v4: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16"
+    action: drop
+  - {input_inf: "lab-+", family: ipv6, dst_v6: "fc00::/7", action: drop}
+iptables_input_rules:
+  - {input_inf: "lab-+", protocol: udp, dst_port: 53}
+  - {input_inf: "lab-+", protocol: udp, dst_port: 67}
+  - {input_inf: "lab-+", protocol: udp, dst_port: 547}
+  - {input_inf: "lab-+", protocol: tcp, dst_port: 53}
+  - {input_inf: "lab-+", family: ipv6, protocol: icmpv6}
+  - {input_inf: "lab-mgmt", protocol: tcp, dst_port: 8443}
+  - {input_inf: "lab-+", action: drop}
+```
+
+### SMTP only to the relay, everything else logged and refused
+
+```yaml
+iptables_output_rules:
+  - output_inf: eth0
+    family: ipv4
+    dst_v4: 192.0.2.25
+    negate: [dst_v4]
+    protocol: tcp
+    dst_port: 25
+    action: reject
+    log_prefix: "smtp: "
 ```
 
 ### Static SNAT — pin WireGuard egress to a specific source IP
@@ -400,14 +482,14 @@ iptables_docker_ports:
 
 ## Docker integration
 
-When `/lib/systemd/system/docker.service` is present, the scoped iptables backend (via `/usr/local/sbin/mini-pig-firewall-apply`) manages a `MPIG-DOCKER-USER` chain that hangs off Docker's `DOCKER-USER`. The chain is populated from `iptables_docker_ports` and followed by a default `DROP` on the listed external interfaces, so containers published with `-p` are not exposed past the firewall. Docker itself is never restarted: the apply script touches only role-owned chains and the anchor jump, leaving Docker's own `DOCKER` / `DOCKER-ISOLATION-*` chains alone.
+When `/lib/systemd/system/docker.service` is present, the scoped iptables backend (via `/usr/local/sbin/mini-pig-firewall-apply`) manages a `MPIG-DOCKER-USER` chain that hangs off Docker's `DOCKER-USER`. The chain is populated from `iptables_forward_rules` and `iptables_docker_ports`, followed by a default `DROP` on the listed external interfaces, so containers published with `-p` are not exposed past the firewall. Docker itself is never restarted: the apply script touches only role-owned chains and the anchor jump, leaving Docker's own `DOCKER` / `DOCKER-ISOLATION-*` chains alone.
 
 If Docker is not installed, the `MPIG-DOCKER-USER` chain is not rendered — the `stat` on the unit file is the only signal.
 
 ## Idempotency
 
 - Backend templates re-render only when input variables change.
-- Scoped iptables backend: the apply script uses `ensure_chain` (create-then-flush) + `ensure_anchor` (`-C` before `-A`) so re-applies with the same inputs produce no `changed`.
+- Scoped iptables backend: the apply script loads the rules with `iptables-restore --noflush`, one transaction per table: the content of the `MPIG-*` chains is replaced as a whole, a re-apply never leaves them empty or half filled, and foreign chains stay as they are. Anchors are added only if missing (`-C` before `-A`). Before the script is written to disk, the role loads its rules into a throw-away network namespace: a rule iptables refuses fails the play and leaves the previous script and the live rules in place.
 - nftables backend: `/etc/nftables.conf` is re-rendered only when variables change, and the apply step's `changed_when` is gated on the template's `changed`. Every apply is a flat `nft -f` against the rendered file; the in-file `add table; delete table; table {…}` idiom (see AGENTS.md pitfall P4) gives atomic delete-then-create within a single kernel transaction, keeping kernel state in lock-step with the file without ever flushing the global ruleset.
 - Randomized SNAT: the service unit is `Type=oneshot` without `RemainAfterExit`, so each `systemctl start` re-fires `ExecStart` (flat `nft -f /etc/nftables.d/mpig-randomized-snat.conf`; the conf carries the in-file `add table; delete table; table {…}` idiom so the apply is one atomic kernel transaction). Ansible's `changed` reporting is gated on the managed config (the conf or the unit file) actually changing.
 - Drift-check timers (`mini-pig-firewall.timer`, `mpig-randomized-snat.timer`) restart only when their unit files change.
@@ -437,10 +519,10 @@ The role ships with five Molecule scenarios. They run on virtual machines throug
 
 | Scenario | Purpose |
 |----------|---------|
-| `default` | exercises the scoped iptables backend, multiple `iptables_inf_ext` shapes, every `iptables_snat_rules` template branch, the native nft randomized-SNAT chain at `priority srcnat - 10`, the drift-check timer, and a packet-level distribution probe (N=20 SNAT-routed TCP connects to a listener inside the peer netns — both pool IPs must appear, peer source must never leak through) |
-| `scoped_migration` | starts from the legacy iptables-persistent layout (with the old `iptables-custom-rules.timer/.service` + script) and proves the first apply migrates cleanly to scoped MPIG state while a second apply preserves foreign `KUBE-*` chains |
+| `default` | exercises the scoped iptables backend, multiple `iptables_inf_ext` shapes, every `iptables_snat_rules` template branch, the native nft randomized-SNAT chain at `priority srcnat - 10`, the drift-check timer, and a packet-level distribution probe (N=20 SNAT-routed TCP connects to a listener inside the peer netns — both pool IPs must appear, peer source must never leak through). Also: no connection gets to a closed port during 40 re-applies, and a rule iptables refuses changes nothing |
+| `scoped_migration` | starts from the legacy iptables-persistent layout (with the old `iptables-custom-rules.timer/.service` + script) and proves the first apply migrates cleanly to scoped MPIG state while a second apply preserves foreign `KUBE-*` chains. In between, the host gets the rules the way version 1.5.0 applied them: the upgrade must leave the same ruleset |
 | `nftables` | walks iptables backend → nftables migration → idempotent re-apply → changed-ruleset re-apply → forbidden reverse migration. Asserts ownership of `mpig_*` tables, decoupled SNAT drift recovery (delete table → fire service → chain restored), `nftables.service` reload independence (SNAT chain survives because no `PartOf=`/`ReloadPropagatedFrom=` coupling), absence of `destroy table` in the rendered config, and randomized-SNAT preemption |
-| `forward_iptables`, `forward_nftables` | `iptables_forward_rules` with real IPv4 and IPv6 traffic, one scenario per backend: every field with a passing and a dropped probe, TCP and UDP, routed and inside a bridge with `br_netfilter`, host `INPUT` closed. `forward_iptables` imitates a Docker host |
+| `rules_iptables`, `rules_nftables` | the rule lists with real IPv4 and IPv6 traffic, one scenario per backend: empty lists, allow rules only, every field on every chain, the cluster example above; routed and inside bridges with `br_netfilter`; open connections outlive new drop rules. `rules_iptables` imitates a Docker host |
 
 The default scenario snapshots the rendered scoped apply script after each transition; the nftables scenario snapshots `/etc/nftables.conf` and `nft list ruleset`; the scoped_migration scenario asserts a clean migration. Always run via the Makefile: it adds the harness config and refuses an environment that would shadow the version under test.
 
@@ -455,8 +537,8 @@ make help
 make default-vm-test
 make nftables-vm-test
 make scoped_migration-vm-test
-make forward_iptables-vm-test
-make forward_nftables-vm-test
+make rules_iptables-vm-test
+make rules_nftables-vm-test
 
 # one machine, kept between runs
 make default-vm-up default-vm-converge default-vm-verify VM_MACHINES=debian13

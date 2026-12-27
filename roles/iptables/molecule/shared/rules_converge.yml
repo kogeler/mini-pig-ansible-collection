@@ -1,0 +1,200 @@
+---
+# rules_iptables / rules_nftables: the role with empty rule lists, with allow
+# rules only (1.5.0), with every field on every chain, and with the example of
+# the README. Probes follow each apply; verify works on the last one.
+- name: Converge
+  hosts: all
+  vars_files:
+    - vars/common.yml
+    - vars/rules.yml
+  vars:
+    iptables_use_nftables: "{{ molecule_iptables_rules_nft }}"
+    iptables_inf_ext: [ext0, ext1, br-ext]
+    iptables_ports:
+      - { port: 14020, protocol: tcp }
+      - { port: 14003, protocol: tcp }
+    iptables_ipv4_forward_enable: true
+  tasks:
+    - name: Build the topology
+      ansible.builtin.include_tasks: tasks/rules_topology.yml
+
+    # Docker jumps to DOCKER-USER from the top of FORWARD: the IPv4 probes then
+    # also pass MPIG-DOCKER-USER. The role only stats the unit.
+    - name: Imitate a Docker host
+      when: not molecule_iptables_rules_nft
+      block:
+        - name: Add a stub docker.service
+          ansible.builtin.copy:
+            content: "[Service]\nExecStart=/bin/true\n"
+            dest: /lib/systemd/system/docker.service
+            mode: "0644"
+
+        - name: Create DOCKER-USER
+          ansible.builtin.iptables:
+            chain: DOCKER-USER
+            chain_management: true
+
+        - name: Jump to DOCKER-USER first
+          ansible.builtin.iptables:
+            chain: FORWARD
+            action: insert
+            jump: DOCKER-USER
+
+    # -- Empty lists ---------------------------------------------------------
+
+    - name: Apply the role without rules
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.iptables
+
+    - name: Probe without rules
+      ansible.builtin.include_tasks: tasks/rules_probe.yml
+      vars:
+        probes_name: no rules
+        probes: "{{ molecule_iptables_rules_allow_open | map('combine', {'want': 'dropped'}) | list }}"
+
+    # -- Allow rules only ----------------------------------------------------
+
+    - name: Apply the role with allow rules
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.iptables
+      vars:
+        iptables_forward_rules: "{{ molecule_iptables_rules_allow }}"
+
+    - name: Probe the allow rules
+      ansible.builtin.include_tasks: tasks/rules_probe.yml
+      vars:
+        probes_name: allow rules
+        probes: >-
+          {{ molecule_iptables_rules_allow_open | map('combine', {'want': 'open'}) | list
+            + molecule_iptables_rules_allow_dropped | map('combine', {'want': 'dropped'}) | list }}
+
+    - name: Read the live forward chains
+      ansible.builtin.command:
+        cmd: "{{ item }}"
+      register: _forward_chains
+      changed_when: false
+      loop: "{{ _nft if molecule_iptables_rules_nft else _ipt }}"
+      vars:
+        _nft:
+          - nft list chain ip mpig_filter forward
+          - nft list chain ip6 mpig_filter forward
+        _ipt:
+          - iptables -S MPIG-FORWARD
+          - ip6tables -S MPIG-FORWARD
+
+    # established accept, invalid drop, the rules, one drop per interface.
+    - name: Assert the order and the number of rules per family
+      ansible.builtin.assert:
+        that:
+          - _kinds == ['accept', 'drop'] + ['accept'] * 4 + ['drop'] * 3
+        fail_msg: "Unexpected forward chain: {{ _lines }}"
+      loop: "{{ _forward_chains.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      vars:
+        _lines: "{{ item.stdout_lines | map('trim') | select('search', '(accept|drop|ACCEPT|DROP)$') | list }}"
+        _kinds: "{{ _lines | map('regex_search', '\\w+$') | map('lower') | list }}"
+
+    # -- Every field ---------------------------------------------------------
+
+    - name: Open the connections that must outlive the drop rules
+      ansible.builtin.command:
+        cmd: >-
+          systemd-run --collect --unit=molecule-held-{{ item.name }}
+          python3 {{ molecule_iptables_rules_dir }}/nettest.py hold '{{ molecule_iptables_rules_hosts[item.from].netns }}'
+          {{ molecule_iptables_rules_hosts[item.from].v4 }} {{ molecule_iptables_rules_hosts[item.to].v4 }}
+          {{ item.port }} {{ molecule_iptables_rules_dir }}/held-{{ item.name }}
+      changed_when: true
+      loop: "{{ molecule_iptables_rules_held }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Wait until they are open
+      ansible.builtin.wait_for:
+        path: "{{ molecule_iptables_rules_dir }}/held-{{ item.name }}"
+        search_regex: connected
+        timeout: 10
+      loop: "{{ molecule_iptables_rules_held }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    # What Docker's own chains or another manager do: from here on only
+    # MPIG-DOCKER-USER stops forwarded IPv4.
+    - name: Accept every forwarded IPv4 packet above MPIG-FORWARD
+      ansible.builtin.iptables:
+        chain: FORWARD
+        action: insert
+        rule_num: 2
+        jump: ACCEPT
+        comment: molecule-foreign-accept
+      when: not molecule_iptables_rules_nft
+
+    - name: Apply the role with every field on every chain
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.iptables
+      vars:
+        iptables_input_rules: "{{ molecule_iptables_rules_all_input }}"
+        iptables_forward_rules: "{{ molecule_iptables_rules_all_forward }}"
+        iptables_output_rules: "{{ molecule_iptables_rules_all_output }}"
+        iptables_disable_local_output: true
+
+    - name: Use the open connections again
+      ansible.builtin.file:
+        path: "{{ molecule_iptables_rules_dir }}/held-{{ item.name }}.go"
+        state: touch
+        mode: "0644"
+      loop: "{{ molecule_iptables_rules_held }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Assert the drop rules did not cut them
+      ansible.builtin.wait_for:
+        path: "{{ molecule_iptables_rules_dir }}/held-{{ item.name }}"
+        search_regex: alive
+        timeout: 10
+      loop: "{{ molecule_iptables_rules_held }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Probe every field
+      ansible.builtin.include_tasks: tasks/rules_probe.yml
+      vars:
+        probes_name: every field
+        probes: "{{ molecule_iptables_rules_all_probes }}"
+
+    - name: Count the log lines
+      ansible.builtin.command:
+        cmd: "journalctl -k -o cat --grep '^{{ item }}'"
+      register: _rules_log
+      changed_when: false
+      loop: ["mpig-accept: ", "mpig-drop4: ", "mpig-drop6: "]
+
+    # 20 datagrams per family, at most 5 at once and 10 a minute.
+    - name: Assert the log is written and limited
+      ansible.builtin.assert:
+        that:
+          - item.stdout_lines | length >= 1
+          - item.stdout_lines | length < 20
+        fail_msg: "{{ item.stdout_lines | length }} lines for {{ item.item }}"
+      loop: "{{ _rules_log.results }}"
+      loop_control:
+        label: "{{ item.item }}{{ item.stdout_lines | length }}"
+
+    - name: Read the live ruleset
+      ansible.builtin.include_tasks: tasks/live_ruleset.yml
+      vars:
+        live_nft: "{{ molecule_iptables_rules_nft }}"
+
+    - name: Assert the comments are in the live ruleset
+      ansible.builtin.assert:
+        that: "('\"molecule: ' ~ item ~ '\"') in _live_ruleset.stdout"
+      loop: [input, forward, output]
+
+    # -- The README example ---------------------------------------------------
+
+    - name: Apply the role with the example
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.iptables
+      vars:
+        iptables_input_rules: "{{ molecule_iptables_rules_example_input }}"
+        iptables_forward_rules: "{{ molecule_iptables_rules_example_forward }}"
