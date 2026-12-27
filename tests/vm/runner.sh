@@ -1,40 +1,27 @@
 #!/usr/bin/env bash
-# Makes a GitHub Actions runner the test host: runner.sh <ssh-config> <name>.
-# It is then reached over SSH like a VM; a local connection is not the same.
+# Installs what vm.mk needs on a GitHub Actions runner (Ubuntu, KVM).
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "ERROR: changes the machine it runs on; GitHub Actions only" >&2; exit 1; }
-config=$1 name=$2
-key=$HOME/.ssh/molecule-vm
+VAGRANT_VERSION=2.4.9-1
+VAGRANT_LIBVIRT_VERSION=0.12.2
 
-# The image ships Docker; the VMs have none. Its rules and its FORWARD policy
-# outlive it.
-mapfile -t docker < <(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 == "ii" && $2 ~ /^(docker|moby|containerd)/ {print $2}')
-sudo systemctl stop docker.socket docker.service containerd.service 2>/dev/null || true
-[ ${#docker[@]} -eq 0 ] || sudo DEBIAN_FRONTEND=noninteractive apt-get purge --yes "${docker[@]}"
-for ipt in iptables ip6tables; do
-  command -v "$ipt" >/dev/null || continue
-  sudo "$ipt" -P FORWARD ACCEPT
-  for table in filter nat; do sudo "$ipt" -t "$table" -F; sudo "$ipt" -t "$table" -X; done
+curl -fsSL --retry 5 --retry-all-errors https://apt.releases.hashicorp.com/gpg | sudo tee /etc/apt/keyrings/hashicorp.asc >/dev/null
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/hashicorp.asc] https://apt.releases.hashicorp.com $(lsb_release -cs) main" \
+  | sudo tee /etc/apt/sources.list.d/hashicorp.list >/dev/null
+sudo apt-get update
+# The second line builds the plugin.
+sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
+  "vagrant=$VAGRANT_VERSION" qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients dnsmasq-base \
+  gcc g++ make pkg-config libvirt-dev
+for attempt in 1 2 3; do
+  vagrant plugin install vagrant-libvirt --plugin-version "$VAGRANT_LIBVIRT_VERSION" && break
+  [ "$attempt" -lt 3 ] || exit 1
+  sleep 10
 done
-sudo ip link delete docker0 2>/dev/null || true
 
-install -d -m 0700 "$HOME/.ssh"
-[ -e "$key" ] || ssh-keygen -q -t ed25519 -N '' -C molecule-vm -f "$key"
-[ -x /usr/sbin/sshd ] || { sudo apt-get update; sudo apt-get install --yes --no-install-recommends openssh-server; }
-# Not in the home directory, whose mode sshd may object to.
-sudo install -m 0644 "$key.pub" /etc/ssh/molecule-vm.keys
-echo 'AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/molecule-vm.keys' | sudo tee /etc/ssh/sshd_config.d/00-molecule-vm.conf >/dev/null
-sudo systemctl restart ssh.service
+# Group membership would need a new login.
+sudo systemctl start libvirtd.socket
+sudo chmod 0666 /dev/kvm /run/libvirt/libvirt-sock
 
-mkdir -p "$(dirname "$config")"
-cat >"$config" <<EOF
-Host $name
-  HostName 127.0.0.1
-  User $(id -un)
-  IdentityFile $key
-  IdentitiesOnly yes
-  StrictHostKeyChecking no
-  UserKnownHostsFile /dev/null
-  LogLevel ERROR
-EOF
-[ "$(ssh -n -F "$config" -o BatchMode=yes "$name" sudo -n id -u)" = 0 ]
+# Docker's FORWARD policy cuts the VMs off from the network.
+sudo iptables -P FORWARD ACCEPT

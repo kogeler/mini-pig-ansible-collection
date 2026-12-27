@@ -431,7 +431,7 @@ Both paths perform an **atomic, one-shot wipe** of the role-owned iptables-nft t
 
 ## Molecule
 
-The role ships with five Molecule scenarios. They run on virtual machines through the shared harness ([`tests/vm/`](../../tests/vm/README.md)): Debian 13, Ubuntu 26.04 and Debian 12 (the oldest supported nft, 1.0.6) locally, Ubuntu 26.04 in CI.
+The role ships with five Molecule scenarios. They run on virtual machines through the shared harness ([`tests/vm/`](../../tests/vm/README.md)): Debian 13, Ubuntu 26.04 and Debian 12 (the oldest supported nft, 1.0.6), locally and in CI.
 
 ### Scenarios
 

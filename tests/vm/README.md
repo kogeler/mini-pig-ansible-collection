@@ -6,15 +6,15 @@ bridging, modules, sysctls, AppArmor. A container shares the host's kernel, a VM
 has the one of its distro.
 
 Molecule does not create the machines. `vm.mk` starts them, writes their SSH
-config, and Molecule connects to them as to existing hosts. In a GitHub Actions
-job the runner itself is the host, reached over SSH as `ubuntu2604`.
+config, and Molecule connects to them as to existing hosts. CI runs the same VMs,
+one job per scenario and platform.
 
 | File | Purpose |
 |---|---|
 | `base.yml` | Molecule base config: driver, platforms (also the list of VMs), connection |
 | `Vagrantfile` | The VMs |
 | `vm.mk` | Make targets for a role |
-| `runner.sh` | Makes a GitHub Actions runner the test host; refuses to run anywhere else |
+| `runner.sh` | Installs the requirements on a GitHub Actions runner; refuses to run anywhere else |
 
 ## Switch a role to it
 
@@ -27,7 +27,8 @@ job the runner itself is the host, reached over SSH as `ubuntu2604`.
 2. Remove `driver` and `platforms` from the role's Molecule configs. What a
    `Dockerfile.j2` installed goes to `prepare.yml`.
 3. Create an empty `roles/<role>/molecule/ENABLE_VM`: CI then runs the
-   scenarios that have `ENABLE_CI` through this harness.
+   scenarios that have `ENABLE_CI` through this harness, on every platform of
+   `base.yml` in parallel.
 
 Hosts are named after the platforms: `debian13`, `ubuntu2604`, `debian12`.
 Playbooks use `hosts: all`. The harness config is merged first, then
@@ -40,8 +41,9 @@ defaults for a role. The images are the same for all roles.
 
 Nothing here names a role or this collection, but `vm.mk` expects the layout
 `<role>/molecule/{Makefile,<scenario>/molecule.yml}`. Copy the directory, and in
-CI run `make -C <role>/molecule <scenario>-vm-test`, one scenario per job (here:
-the last step of `.github/workflows/molecule.yml`).
+CI run `runner.sh`, then
+`make -C <role>/molecule <scenario>-vm-test VM_MACHINES=<platform>`, one scenario
+and platform per job (here: `.github/workflows/molecule.yml`).
 
 ## Targets
 
@@ -73,7 +75,5 @@ user in the `libvirt` and `kvm` groups, and `molecule` on `PATH`.
 
 ## Limits
 
-- CI covers Ubuntu 26.04 only. Run the Debian machines locally.
-- A runner cannot be rolled back: each scenario needs a CI job of its own.
 - A role that drops new connections on the management interface keeps working
   only through the SSH connection already open (30 minutes).

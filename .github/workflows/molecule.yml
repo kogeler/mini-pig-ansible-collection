@@ -75,13 +75,20 @@ jobs:
           fi
           echo "$CANDIDATE_ROLES" | sed 's/^/  /'
 
-          # Build matrix: for each candidate role, find all scenarios with ENABLE_CI
+          # Build matrix: for each candidate role, find all scenarios with
+          # ENABLE_CI. ENABLE_VM roles get a job per VM platform.
+          VM_MACHINES=$(sed -n 's/^  - name: //p' tests/vm/base.yml | jq -Rnc '[inputs]')
           MATRIX="[]"
           for role in $CANDIDATE_ROLES; do
+            MACHINES='[""]'
+            if [ -f "roles/${role}/molecule/ENABLE_VM" ]; then
+              MACHINES="$VM_MACHINES"
+            fi
             for scenario_dir in roles/${role}/molecule/*/; do
               scenario=$(basename "$scenario_dir")
               if [ -f "${scenario_dir}ENABLE_CI" ]; then
-                MATRIX=$(echo "$MATRIX" | jq -c ". + [{\"role\": \"${role}\", \"scenario\": \"${scenario}\"}]")
+                MATRIX=$(echo "$MATRIX" | jq -c --arg role "$role" --arg scenario "$scenario" --argjson machines "$MACHINES" \
+                  '. + [$machines[] | {role: $role, scenario: $scenario, machine: .}]')
                 echo "  ${role} / ${scenario} (ENABLE_CI found)"
               else
                 echo "  ${role} / ${scenario} (skipped, no ENABLE_CI)"
@@ -101,7 +108,7 @@ jobs:
           echo "matrix=$(echo "$MATRIX" | jq -c '.')" >> "$GITHUB_OUTPUT"
 
   test:
-    name: "${{ matrix.role }} / ${{ matrix.scenario }}"
+    name: "${{ matrix.role }} / ${{ matrix.scenario }}${{ matrix.machine && format(' / {0}', matrix.machine) }}"
     needs: detect
     if: needs.detect.outputs.has_jobs == 'true'
     runs-on: ubuntu-26.04
@@ -119,10 +126,22 @@ jobs:
       # image does not document crun, and Podman's `crun | runc` dependency
       # can be satisfied by Docker's runc, so install it explicitly.
       - name: Install crun
-        if: ${{ hashFiles(format('ansible_collections/kogeler/mini_pig/roles/{0}/molecule/ENABLE_VM', matrix.role)) == '' }}
+        if: ${{ !matrix.machine }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends crun
+
+      - name: Install the VM harness requirements
+        if: ${{ matrix.machine }}
+        run: bash ansible_collections/kogeler/mini_pig/tests/vm/runner.sh
+
+      # base.yml pins the box versions, so a new version is a new key.
+      - name: Cache the VM image
+        if: ${{ matrix.machine }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.vagrant.d/boxes
+          key: vagrant-box-${{ matrix.machine }}-${{ hashFiles('ansible_collections/kogeler/mini_pig/tests/vm/base.yml') }}
 
       - name: Install dependencies
         run: |
@@ -149,10 +168,10 @@ jobs:
           # Exercise Telemt's live direct-mode Fake-TLS probe in both of its
           # CI scenarios. Other roles do not consume this variable.
           MP_RUN_MTP_PING: ${{ matrix.role == 'telemt' && '1' || '0' }}
-        # ENABLE_VM: the scenario runs on the runner itself (tests/vm/README.md).
+        # With a machine: on a VM of that platform (tests/vm/README.md).
         run: |
-          if [ -f molecule/ENABLE_VM ]; then
-            make -C molecule "${{ matrix.scenario }}-vm-test"
+          if [ -n "${{ matrix.machine }}" ]; then
+            make -C molecule "${{ matrix.scenario }}-vm-test" VM_MACHINES="${{ matrix.machine }}"
           else
             molecule -c molecule/shared/base.yml test -s "${{ matrix.scenario }}"
           fi

@@ -82,7 +82,7 @@ Per-role variables and defaults live under each `roles/<name>/defaults/main.yml`
 
 CI runs `ansible-lint` and Molecule for every role whose `molecule/<scenario>/` directory contains an `ENABLE_CI` marker. The workflow ([`.github/workflows/molecule.yml`](.github/workflows/molecule.yml)) picks scenarios based on what a PR actually touches; collection-wide changes (deps, lint config, workflow) trigger the full matrix.
 
-Scenarios run in Podman containers. Roles that depend on the kernel run on virtual machines instead: the shared harness in [`tests/vm/`](tests/vm/README.md) starts them with Vagrant + libvirt locally, and in CI the runner itself is the test host. Used by: `iptables`.
+Scenarios run in Podman containers. Roles that depend on the kernel run on virtual machines instead: the shared harness in [`tests/vm/`](tests/vm/README.md) starts them with Vagrant + libvirt, locally and in CI (one job per scenario and distro). Used by: `iptables`.
 
 Roles with Molecule scenarios today: `init` (apt area), `iptables`, `naive_proxy`, `ssl_router`, `telemt`.
 

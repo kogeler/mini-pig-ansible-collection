@@ -6,8 +6,6 @@
 #   <scenario>-vm-destroy    remove them, also what an interrupted run left
 #   <scenario>-vm-status
 #   vm-destroy               remove the VMs of every scenario of the role
-#
-# In a GitHub Actions job the runner itself is the test host, as `ubuntu2604`.
 
 VM_DIR  := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 VM_ROLE := $(abspath $(dir $(abspath $(firstword $(MAKEFILE_LIST))))/..)
@@ -20,8 +18,6 @@ VM_MACHINES ?=
 export VM_MEM_MB ?= 1024
 export VM_CPUS   ?= 2
 
-VM_CI         := $(filter true,$(GITHUB_ACTIONS))
-VM_USED       := $(if $(VM_CI),ubuntu2604,$(VM_MACHINES))
 VM_ALL        := $(shell sed -n 's/^  - name: //p' $(VM_DIR)/base.yml)
 VM_SCENARIOS  := $(patsubst $(VM_ROLE)/molecule/%/molecule.yml,%,$(wildcard $(VM_ROLE)/molecule/*/molecule.yml))
 # Concurrent Vagrant processes lock each other out (they share ~/.vagrant.d).
@@ -36,8 +32,8 @@ vm_id    = $(notdir $(VM_ROLE))-$1-$(VM_CHECKOUT)
 vm_state = $(VM_STATE_ROOT)/$(call vm_id,$1)
 # $1: scenario, $2: action. A subset of the machines goes in as a config:
 # `--limit` is not accepted by every action.
-vm_molecule = cd $(VM_ROLE) && $(MOLECULE) $(VM_BASES) $(if $(VM_USED),-c $(call vm_state,$1)/platforms.yml) $2 -s $1
-vm_platforms = $(if $(VM_USED),printf 'platforms:\n' > $(call vm_state,$1)/platforms.yml; printf '  - name: %s\n' $(VM_USED) >> $(call vm_state,$1)/platforms.yml,true)
+vm_molecule = cd $(VM_ROLE) && $(MOLECULE) $(VM_BASES) $(if $(VM_MACHINES),-c $(call vm_state,$1)/platforms.yml) $2 -s $1
+vm_platforms = $(if $(VM_MACHINES),printf 'platforms:\n' > $(call vm_state,$1)/platforms.yml; printf '  - name: %s\n' $(VM_MACHINES) >> $(call vm_state,$1)/platforms.yml,true)
 
 .PHONY: vm-preflight
 vm-preflight:
@@ -56,12 +52,6 @@ $1-vm-%: export VM_SSH_CONFIG := $(call vm_state,$1)/ssh-config
 $1-vm-%: export VAGRANT_DOTFILE_PATH := $(call vm_state,$1)/vagrant
 $1-vm-%: export MOLECULE_EPHEMERAL_DIRECTORY := $(call vm_state,$1)/molecule
 
-ifneq ($(VM_CI),)
-$1-vm-up:
-	bash $(VM_DIR)/runner.sh $(call vm_state,$1)/ssh-config $(VM_USED)
-$1-vm-destroy $1-vm-status:
-	@echo "The runner is the test host: nothing to do"
-else
 # --no-tty: progress bars would flood a log.
 $1-vm-up: vm-preflight
 	mkdir -p $(call vm_state,$1)
@@ -85,7 +75,6 @@ $1-vm-destroy: vm-preflight
 	rm -rf $(call vm_state,$1)
 $1-vm-status:
 	cd $(VM_DIR) && $(VAGRANT) status
-endif
 
 $1-vm-test:
 	$$(MAKE) $1-vm-destroy
