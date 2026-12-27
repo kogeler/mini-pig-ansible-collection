@@ -28,7 +28,8 @@ Authoritative references (links are stable):
 - nftables wiki — Main differences with iptables: <https://wiki.nftables.org/wiki-nftables/index.php/Main_differences_with_iptables>
 - nft(8) on Debian 12: <https://manpages.debian.org/bookworm/nftables/nft.8.en.html>
 - iptables-extensions(8) (hashlimit semantics — single named bucket, NOT per-interface): <https://manpages.debian.org/bookworm/iptables/iptables-extensions.8.en.html>
-- iptables(8) (-w wait-for-xtables-lock, atomic restore semantics): <https://manpages.debian.org/bookworm/iptables/iptables.8.en.html>
+- iptables(8) (-w wait-for-xtables-lock): <https://manpages.debian.org/bookworm/iptables/iptables.8.en.html>
+- iptables-restore(8) (`--noflush`, `--test`): <https://manpages.debian.org/bookworm/iptables/iptables-restore.8.en.html>
 - systemd.unit(5) (`PartOf=`, `ReloadPropagatedFrom=`): <https://www.freedesktop.org/software/systemd/man/systemd.unit.html>
 - Ansible Molecule — Dependency: <https://ansible.readthedocs.io/projects/molecule/configuration/#dependency>
 - ansible-compat — Runtime + auto-discovery from `galaxy.yml`: <https://ansible-compat.readthedocs.io/>
@@ -111,10 +112,10 @@ direction) combination, global across external interfaces:
 
 | family | direction    | iptables `--hashlimit-name` | nft set         |
 |--------|--------------|-----------------------------|-----------------|
-| v4     | echo-request | `icmp-req`                  | `icmp_echo_v4`  |
-| v4     | echo-reply   | `icmp-rep`                  | `icmp_reply_v4` |
-| v6     | echo-request | `icmpv6-req`                | `icmpv6_echo`   |
-| v6     | echo-reply   | `icmpv6-rep`                | `icmpv6_reply`  |
+| v4     | echo-request | `icmp-req-<limit>`          | `icmp_echo_v4`  |
+| v4     | echo-reply   | `icmp-rep-<limit>`          | `icmp_reply_v4` |
+| v6     | echo-request | `icmpv6-req-<limit>`        | `icmpv6_echo`   |
+| v6     | echo-reply   | `icmpv6-rep-<limit>`        | `icmpv6_reply`  |
 
 Why per-direction split (and NOT a single shared `icmp` bucket): with
 P12 ordering echo-request sits ABOVE `ct state related,established
@@ -281,10 +282,12 @@ firewall-naked. The current order in `tasks/nftables.yml` is:
 Don't reorder. The migration include guards on the OLD marker captured
 before step 2.
 
-Also note `migrate_to_scoped_iptables.yml` is intentionally different:
-the wipe AND the MPIG-* re-install happen in the same
-`iptables-restore` transaction, so the host stays covered there too.
-See iptables(8) on `--noflush` / atomic restore semantics:
+`migrate_to_scoped_iptables.yml` keeps the same order in one table: the apply
+script fills the `MPIG-*` chains next to the legacy rules, then the live dump,
+cut down to the role's own chains and anchors, is restored in one transaction.
+Up to 1.5.0 the wipe installed empty chains and the rules came 6.5 s later. The
+`scoped_migration` scenario connects to a closed port during the migration.
+Atomic restore semantics:
 <https://manpages.debian.org/bookworm/iptables/iptables-restore.8.en.html>.
 
 ### P7. `mangle` is never touched
@@ -300,10 +303,10 @@ The atomic iptables-restore wipe used by both migration paths clears
 `KUBE-*`, `DOCKER-*`, libvirt chains in the affected iptables-nft
 tables — that's a one-time cost during migration, documented in the
 README. Steady-state applies (scoped iptables backend) MUST NOT touch
-foreign chains/rules; the scoped backend uses `ensure_chain` +
-`ensure_anchor` for that reason. If you find yourself adding a
-`-F`/`-X` to the apply script outside the `MPIG-*` namespace, stop and
-re-read the contract.
+foreign chains/rules; the scoped backend uses `iptables-restore --noflush`
+with only `MPIG-*` chains declared (P17) and `ensure_anchor` for that reason.
+If you find yourself adding a `-F`/`-X`, or a chain declaration, outside the
+`MPIG-*` namespace to the apply script, stop and re-read the contract.
 
 ### P9. `ip6tables` doesn't have a `nat` table on the iptables-nft baseline we ship
 
@@ -504,14 +507,48 @@ before `table ip mpig_filter {` swallowed the preceding newline and produced
 comments untrimmed (`{# … #}`) near top-level statements (see the
 trim_blocks pitfall).
 
-### P15. `iptables_forward_rules`: order, bridges, Docker, families
+### P15. Rule lists: one model for input, forward and output
 
-**Order** (both backends, both families): established/related accept →
-invalid drop → `iptables_docker_ports` (nft, IPv4) →
-`iptables_forwarded_ports` (IPv4) → `iptables_forward_rules` → drop of new
-connections per external interface. The rules only accept, and only
-`ct state new`. With an empty list both templates must render byte-for-byte
-as if the variable did not exist.
+`iptables_input_rules`, `iptables_forward_rules` and `iptables_output_rules`
+share the fields, the validation and one pair of macros per template
+(`rule_match`, `rule_lines`). They differ only in the interface fields:
+`_iptables_rules` in `vars/main.yml`. A new condition is first of all a
+job for `match`; add a field only when both backends need the same thing often.
+With empty lists `nftables.conf.j2` must render byte-for-byte as if the
+variables did not exist.
+
+**Place.** Right after the invalid drop in all six chains; the README has the
+full order. The rules never go above the established accept: they decide on new
+connections and must not cut open ones (decided by the owner, 2026-12-27). An
+input rule may close what `iptables_ports` opens.
+
+**Two states.** `new` is the default. `any` renders no state match and means
+`new` + `untracked` at this place in the chain. IPv6 neighbour discovery inside
+a bridge crosses `FORWARD` as `untracked`: "accept br → br, then drop br → br
+with `state: any`" kills IPv6 in the bridge unless the accept is `any` too.
+
+**The log is a rule of its own.** `limit rate … log … drop` in one nft rule
+limits the drop as well: a packet over the limit does not match and goes on
+down the chain (same trap as P12). iptables `LOG` is not terminal and needs a
+second rule anyway.
+
+**Docker, scoped iptables backend.** Docker jumps to `DOCKER-USER` from the
+top of `FORWARD`, and `MPIG-DOCKER-USER` drops new connections from external
+interfaces before `MPIG-FORWARD` is reached. Published ports are accepted in
+Docker's chains, so a drop in `MPIG-FORWARD` comes too late for them. IPv4
+forward rules are therefore also rendered in `MPIG-DOCKER-USER`, in list order:
+`accept` as `RETURN` (on to Docker's chains and then to `MPIG-FORWARD`), `drop`
+and `reject` as they are. That chain has no established accept on top, so
+`state: any` must render as `NEW,UNTRACKED` there; without a state match it
+would cut open connections. The log is rendered there for `drop` and `reject`
+only, or an accepted packet would be logged twice. `iptables_docker_ports` come
+after these rules here and before them on nft: with allow rules only that made
+no difference, with drops it does. Documented, not aligned, because aligning
+would reorder existing rulesets.
+
+**`drop` is weaker on scoped iptables.** The anchors are appended, so an accept
+of a foreign manager above them wins. In nft every base chain sees the packet
+and a drop is final. Document, do not "fix" by inserting anchors first.
 
 **Bridge names.** For frames bridged through `br_netfilter`,
 `iifname`/`oifname` and `-i`/`-o` see the **bridge**, not the port:
@@ -530,28 +567,34 @@ since v7.3.11. In rootless Podman or LXD the module can be
 loaded while `/proc/sys/net/bridge` is missing and bridged frames skip
 `FORWARD`.
 
-**Docker, scoped iptables backend.** Docker jumps to `DOCKER-USER` from the
-top of `FORWARD`, and `MPIG-DOCKER-USER` drops new connections from external
-interfaces before `MPIG-FORWARD` is reached. IPv4 rules are therefore also
-rendered there as `RETURN`: the packet goes on to Docker's chains and then to
-the accept in `MPIG-FORWARD`. `iptables_forwarded_ports` does not do this.
-Allow lists add up, as they do in nft: a wide forward rule also opens ports
-that `iptables_docker_ports` restricts by source.
+**What validation has to catch, because the backend does not** (each checked on
+Debian 12, Debian 13 and Ubuntu 26.04):
 
-**One-family address with `family: both` is an error.** `src_v4` alone would
-leave the IPv6 rule without a source match, so an entry meant to be narrow
-would open IPv6 to everyone. Skipping the IPv6 rule instead would hide that
-`both` was not honoured. For the same reason an address of the family that is
-not rendered, an empty value and an unknown field name are errors.
+- One-family address with `family: both`. `src_v4` alone would leave the IPv6
+  rule without a source match, so an entry meant to be narrow would open IPv6
+  to everyone. For the same reason an address of the family that is not
+  rendered, an empty value, an unknown field and a `negate` of only one of the
+  two addresses are errors.
+- `icmp` in IPv6 and `icmpv6` in IPv4 load and match nothing.
+- `-i` in `MPIG-OUTPUT` and `-o` in `MPIG-INPUT` load and match nothing.
+- iptables cuts a log prefix at 29 characters without a word. nft takes 127 and
+  expands `$name` in it.
 
-**Ports in nft.** Repeat the protocol for each port match
-(`tcp sport X tcp dport Y`); `tcp sport X dport Y` does not parse.
+iptables cannot negate a list of addresses (`! -s a,b`). nft wants the protocol
+repeated for each port match (`tcp sport X tcp dport Y`) and takes a `comment`
+only at the end of the rule.
+
+**Tests.** The kernel limits ICMP errors (`icmp_ratelimit`), so a quarter of 20
+quick `reject` probes looked dropped; the topology turns the limit off. Every
+target answers on every probed port, so "refused" always comes from the
+firewall.
 
 Docs: nft(8) on Debian 12
 <https://manpages.debian.org/bookworm/nftables/nft.8.en.html> (META
-EXPRESSIONS, TCP HEADER EXPRESSION, CONNTRACK EXPRESSIONS); iptables(8)
-<https://manpages.debian.org/bookworm/iptables/iptables.8.en.html> (`-i`,
-`-o`, `-s`, `-d`).
+EXPRESSIONS, TCP HEADER EXPRESSION, CONNTRACK EXPRESSIONS, LOG STATEMENT);
+iptables(8) <https://manpages.debian.org/bookworm/iptables/iptables.8.en.html>
+(`-i`, `-o`, `-s`, `-d`); iptables-extensions(8) (`state`, `icmp`, `icmp6`,
+`LOG`, `REJECT`).
 
 ### P16. Test on virtual machines, not in containers
 
@@ -561,6 +604,40 @@ in rootless Podman (P15), and the AppArmor profile Ubuntu 26.04 attaches to
 the path `/usr/bin/nc.openbsd` also hit `nc` inside Debian containers. The
 scenarios therefore use the shared VM harness, `tests/vm/`. Do not move them
 back to Podman.
+
+### P17. Scoped iptables apply is atomic: `iptables-restore --noflush`
+
+Up to 1.5.0 the apply script flushed the `MPIG-*` chains and added the rules
+one by one. Measured on Debian 12, Debian 13 and Ubuntu 26.04 with 80 rules,
+re-applied 40 times: 8.5 to 12.8 thousand of 9 to 13 thousand connections got to
+a port the last rule closes. A rule iptables refused ended the script half way,
+without the final drops. Now the rules are two here-documents in the script,
+loaded in one transaction per table. Do not go back to `iptables -A`.
+
+- **Declare only `MPIG-*` chains.** `--noflush` still empties every chain
+  declared in the input. A line `:DOCKER-USER - [0:0]` would wipe Docker's.
+- **Keep the here-documents quoted** (`<<'MPIG_RULES'`): `$` and backticks in a
+  comment must reach iptables, not bash.
+- **`--check` is the `validate:` of the template task** on this backend. It
+  parses both families, then applies the script in a throw-away network
+  namespace. The second step is needed: `--test` accepts what only the kernel
+  refuses (a missing chain, `-m owner` in `INPUT`). Such a script on disk would
+  leave the host without rules after a reboot. On the nftables backend the
+  iptables part of the script is dead code in the wrong dialect, so there the
+  check stays `bash -n`.
+- **A `hashlimit` bucket keeps the rate it was created with** as long as a rule
+  refers to it, and in an atomic replace one always does (`htable_find_get()` in
+  <https://github.com/torvalds/linux/blob/v6.12/net/netfilter/xt_hashlimit.c>).
+  The new rule shows the new rate and works with the old one. The limit is
+  therefore part of the bucket name (`icmp-req-10`). P2 still holds: one bucket
+  per family and direction.
+
+`molecule/scoped_migration/files/apply-1.5.0.sh` is the script 1.5.0 rendered;
+the scenario upgrades a host set up by it and compares the whole ruleset. Do not
+update that file.
+
+Docs: iptables-restore(8)
+<https://manpages.debian.org/bookworm/iptables/iptables-restore.8.en.html>.
 
 ## Rules for AI agents running Molecule
 
@@ -609,8 +686,8 @@ Full final runs:
 make default-vm-test
 make scoped_migration-vm-test
 make nftables-vm-test
-make forward_iptables-vm-test
-make forward_nftables-vm-test
+make rules_iptables-vm-test
+make rules_nftables-vm-test
 ```
 
 Every scenario has its own `debian13`, `ubuntu2604` and `debian12`. Useful
@@ -673,8 +750,8 @@ reach into each other.
 1. Probe Docker, legacy rule files (`/etc/iptables/rules.v[46]`),
    `netfilter-persistent`, any leftover `mini-pig-iptables.service` from
    older versions, and the firewall-backend marker.
-2. Validate `iptables_snat_rules`: `to_source` is required; `protocol`
-   is required when `src_port` or `dst_port` is set.
+2. Validate the configuration (`tasks/validate.yml`): structure first, then
+   the dialect of the selected backend. Runs before anything else.
 3. Install `iptables` + `nftables` packages unconditionally — both
    backends and the randomized SNAT module need both binaries.
 4. Enable IPv4 forwarding when requested.
@@ -712,7 +789,8 @@ scoped iptables unless they explicitly set `iptables_use_nftables: true`.
 - The apply logic is the iptables body inside
   `templates/mini-pig-firewall-apply.j2`; the script is invoked through
   `mini-pig-firewall.service` and dispatches by reading the backend
-  marker.
+  marker. Rules are loaded in one transaction per table (P17); anchors and
+  `DOCKER-USER` are separate commands after it.
 
 ### nftables backend
 
@@ -790,8 +868,8 @@ There are two SNAT mechanisms. Keep them separate.
   `iptables-restore` / `ip6tables-restore` wipe of `ip filter`,
   `ip nat`, `ip6 filter` to empty containers. The wipe runs once per
   migration:
-  - `migrate_to_scoped_iptables.yml` — wipes AND immediately
-    re-installs `MPIG-*` chains + anchors in the same transaction; host
+  - `migrate_to_scoped_iptables.yml` — fills the `MPIG-*` chains first, then
+    replaces each table with these chains + anchors in one transaction; host
     stays covered by the role's scoped chain layout.
   - `migrate_to_nftables.yml` — wipes only; native nft `mpig_*` tables
     were already loaded by the caller before the include fires, so the
@@ -850,6 +928,8 @@ There are two SNAT mechanisms. Keep them separate.
 - Verifies first-apply cleanup into the scoped MPIG layout.
 - Creates foreign `KUBE-*` state after the first apply and verifies a
   second scoped apply preserves it.
+- Before the second apply the host gets its rules from the script of 1.5.0; the
+  role must leave the same ruleset (P17).
 
 ### `nftables`
 
@@ -873,14 +953,19 @@ There are two SNAT mechanisms. Keep them separate.
   so it does not prove behaviour on a direct fresh nft-only host
   without the `iptables` binary.
 
-### `forward_iptables`, `forward_nftables`
+### `rules_iptables`, `rules_nftables`
 
-- `iptables_forward_rules` on real traffic, one scenario per backend because
-  nft → iptables is refused on one host. Playbooks: `shared/forward_*.yml`,
-  probe tables: `shared/vars/common.yml`.
-- Converge probes the allowed connections with an empty list first (all
-  dropped), verify probes them with the rules. A probe is `open`, `dropped` or
-  an error, so a refused connection does not pass for a drop.
+- The rule lists on real traffic, one scenario per backend because
+  nft → iptables is refused on one host. Playbooks: `shared/rules_*.yml`;
+  topology, rules and probes: `shared/vars/rules.yml`.
+- Stages: empty lists, allow rules as in 1.5.0, every field on every chain, the
+  example of the README. Verify repairs hand-made drift through the service,
+  applies the role again and expects the same ruleset and files.
+- `shared/files/nettest.py` runs all probes of a stage at once. A probe is
+  `open`, `dropped`, `rejected`, `unreachable` or an error, so nothing else
+  passes for a drop. Add a probe for both outcomes of a new field.
+- `rules_iptables` has a foreign `ACCEPT` above `MPIG-FORWARD` in the third
+  stage: IPv4 verdicts then come from `MPIG-DOCKER-USER` alone.
 
 ## Review checklist for future changes
 
@@ -928,9 +1013,12 @@ Before approving changes to this role, confirm:
 - Empty randomized SNAT pool tears down the service, timer, kernel
   table, conf, and unit files cleanly. Stat-then-act on the kernel
   drop (don't rely on parsing nft's error strings).
-- `iptables_forward_rules` render between the invalid drop and the external
-  drop in all four forward chains, plus `RETURN` in `MPIG-DOCKER-USER`; an
-  empty list changes no byte of either template (pitfall P15).
+- The rule lists render right after the invalid drop in all six chains, plus
+  the copy of the IPv4 forward rules in `MPIG-DOCKER-USER`; empty lists change
+  no byte of `nftables.conf.j2` (pitfall P15).
+- The apply script declares only `MPIG-*` chains, loads them with
+  `iptables-restore --noflush` and is checked with `--check` before it reaches
+  the disk (pitfall P17).
 - `iptables_snat_rules` validation still rejects port-specific rules
   without `protocol`.
 - `validate: '/usr/sbin/nft -c -f %s'` is still present on the
@@ -944,3 +1032,4 @@ Before approving changes to this role, confirm:
   `ANSIBLE_COLLECTIONS_PATH`, no symlinks into `.ansible/collections/`,
   no `GIT_DIR=/dev/null` (pitfall P5).
 - All relevant Molecule scenarios pass through the Makefile wrapper.
+- A new version in `galaxy.yml` has its entry in `CHANGELOG.md`.

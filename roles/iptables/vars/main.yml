@@ -21,14 +21,36 @@ _iptables_inf_ext_list: >-
     {{ [ansible_facts['default_ipv4']['interface']] }}
   {%- endif -%}
 
-_iptables_forward_rule_fields:
+# Every rule of the rule lists, with the name of its list and the interface
+# fields the chain can match.
+_iptables_rules: >-
+  {{ (iptables_input_rules | map('community.general.dict_kv', 'rule')
+      | map('combine', {'list': 'iptables_input_rules', 'interfaces': ['input_inf']}) | list)
+    + (iptables_forward_rules | map('community.general.dict_kv', 'rule')
+      | map('combine', {'list': 'iptables_forward_rules', 'interfaces': ['input_inf', 'output_inf']}) | list)
+    + (iptables_output_rules | map('community.general.dict_kv', 'rule')
+      | map('combine', {'list': 'iptables_output_rules', 'interfaces': ['output_inf']}) | list) }}
+
+# Fields `negate` may name.
+_iptables_rule_match_fields:
   - input_inf
   - output_inf
-  - family
   - src_v4
   - dst_v4
   - src_v6
   - dst_v6
-  - protocol
   - src_port
   - dst_port
+  - icmp_type
+
+_iptables_rule_other_fields:
+  - family
+  - protocol
+  - state
+  - match
+  - negate
+  - action
+  - comment
+  - log_prefix
+
+_iptables_rule_port_protocols: [tcp, udp, sctp]

@@ -749,24 +749,27 @@
         - name: "nft-comma-port"
           nft: true
           ports: [{port: "80,443", protocol: tcp}]
-        - name: "nft-fwdr-colon-range"
-          nft: true
-          fwd_rules: [{input_inf: ext0, protocol: tcp, src_port: "{{ molecule_iptables_range_spec_ipt }}"}]
-        - name: "nft-fwdr-plus-iface"
-          nft: true
-          fwd_rules: [{input_inf: "ext+"}]
-        - name: "nft-fwdr-bare-comma"
-          nft: true
-          fwd_rules: [{input_inf: ext0, family: ipv6, src_v6: "2001:db8:1::/64,2001:db8:2::/64"}]
       loop_control:
         loop_var: neg_case
         label: "{{ neg_case.name }}"
 
-    - name: Stage 6 — Run invalid iptables_forward_rules cases (each must be rejected)
-      ansible.builtin.include_tasks: ../shared/tasks/negative_case.yml
+    - name: Stage 6 — Run invalid entries of the rule lists (each must be rejected)
+      ansible.builtin.include_tasks: ../shared/tasks/invalid_rule.yml
       vars:
-        neg_case: "{{ {'name': fwd_case.name, 'nft': true, 'fwd_rules': [fwd_case.rule]} }}"
-      loop: "{{ molecule_iptables_forward_rules_invalid }}"
+        invalid_nft: true
+      loop: "{{ molecule_iptables_rules_invalid + molecule_iptables_rules_invalid_nft }}"
       loop_control:
-        loop_var: fwd_case
-        label: "{{ fwd_case.name }}"
+        loop_var: invalid
+        label: "{{ invalid.name }}"
+
+    - name: Stage 6 — Apply a rule nft refuses (file and live rules must stay)
+      ansible.builtin.include_tasks: ../shared/tasks/broken_rule.yml
+      vars:
+        live_nft: true
+        broken_task: Render /etc/nftables.conf
+        broken_file: /etc/nftables.conf
+      loop:
+        - { input_inf: "{{ molecule_iptables_inf_a }}", match: "meta nosuchkey 1", action: drop }
+      loop_control:
+        loop_var: broken
+        label: "{{ broken.match }}"

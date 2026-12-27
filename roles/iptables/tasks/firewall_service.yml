@@ -16,7 +16,7 @@
     mode: "0755"
     owner: root
     group: root
-    validate: "/bin/bash -n %s"
+    validate: "{{ '/bin/bash -n %s' if iptables_use_nftables | bool else '/bin/bash %s --check' }}"
   register: _iptables_firewall_apply_script
 
 - name: iptables | service | Render unified firewall service

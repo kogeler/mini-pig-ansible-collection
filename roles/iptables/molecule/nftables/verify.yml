@@ -1095,9 +1095,9 @@
     - name: Assert every nft-dialect mismatch was rejected by validation
       ansible.builtin.assert:
         that:
-          - _negcases_nft | length == 7 + (molecule_iptables_forward_rules_invalid | length)
+          - _negcases_nft | length == 4
           - _negcases_nft | select('search', '=applied') | list | length == 0
-          - _negcases_nft | select('search', '=rejected') | list | length == 7 + (molecule_iptables_forward_rules_invalid | length)
+          - _negcases_nft | select('search', '=rejected') | list | length == 4
         fail_msg: |
           An nft-dialect mismatch was NOT rejected by tasks/validate.yml.
           Outcomes (want all `=rejected`):

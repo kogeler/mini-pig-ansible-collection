@@ -1,0 +1,46 @@
+---
+# A rule that passes validation and that the backend refuses (`broken`: the
+# input rule, `broken_task`: the task that must fail) reaches neither the disk
+# nor the kernel.
+- name: "broken: read the ruleset — {{ broken.match }}"
+  ansible.builtin.include_tasks: live_ruleset.yml
+
+- name: "broken: stat the rendered file — {{ broken.match }}"
+  ansible.builtin.stat:
+    path: "{{ broken_file }}"
+  register: _broken_before
+
+- name: "broken: remember the ruleset — {{ broken.match }}"
+  ansible.builtin.set_fact:
+    _broken_ruleset: "{{ _live_ruleset.stdout }}"
+
+- name: "broken: {{ broken.match }}"
+  block:
+    - name: "broken: apply the role — {{ broken.match }}"
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.iptables
+      vars:
+        iptables_use_nftables: "{{ live_nft }}"
+        iptables_input_rules: ["{{ broken }}"]
+
+    - name: "broken: applied — {{ broken.match }}"
+      ansible.builtin.fail:
+        msg: "the role applied {{ broken }}"
+  rescue:
+    - name: "broken: check what failed — {{ broken.match }}"
+      ansible.builtin.assert:
+        that: broken_task in ansible_failed_task.name
+
+- name: "broken: read the ruleset again — {{ broken.match }}"
+  ansible.builtin.include_tasks: live_ruleset.yml
+
+- name: "broken: stat the rendered file again — {{ broken.match }}"
+  ansible.builtin.stat:
+    path: "{{ broken_file }}"
+  register: _broken_after
+
+- name: "broken: assert that nothing changed — {{ broken.match }}"
+  ansible.builtin.assert:
+    that:
+      - _broken_after.stat.checksum == _broken_before.stat.checksum
+      - _live_ruleset.stdout == _broken_ruleset

@@ -1,0 +1,95 @@
+---
+- name: Verify
+  hosts: all
+  vars_files:
+    - vars/common.yml
+    - vars/rules.yml
+  vars:
+    live_nft: "{{ molecule_iptables_rules_nft }}"
+    _rules_files: [/etc/nftables.conf, /usr/local/sbin/mini-pig-firewall-apply]
+  tasks:
+    - name: Probe the example
+      ansible.builtin.include_tasks: tasks/rules_probe.yml
+      vars:
+        probes_name: example
+        probes: "{{ molecule_iptables_rules_example_probes }}"
+
+    - name: Read the live ruleset
+      ansible.builtin.include_tasks: tasks/live_ruleset.yml
+
+    - name: Remember the ruleset and the files
+      ansible.builtin.set_fact:
+        _ruleset_before: "{{ _live_ruleset.stdout }}"
+
+    - name: Stat the files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _files_before
+      loop: "{{ _rules_files }}"
+
+    # -- What the timer does -------------------------------------------------
+
+    - name: Empty chains of both families, remove an anchor
+      ansible.builtin.command:
+        cmd: "{{ item }}"
+      changed_when: true
+      loop: "{{ _nft if molecule_iptables_rules_nft else _ipt }}"
+      vars:
+        _nft:
+          - nft flush chain ip mpig_filter forward
+          - nft flush chain ip6 mpig_filter input
+        _ipt:
+          - iptables -F MPIG-DOCKER-USER
+          - ip6tables -F MPIG-INPUT
+          - 'iptables -D INPUT -m comment --comment "mini-pig firewall: INPUT" -j MPIG-INPUT'
+
+    - name: Start the firewall service
+      ansible.builtin.systemd:
+        name: mini-pig-firewall.service
+        state: started
+
+    - name: Read the repaired ruleset
+      ansible.builtin.include_tasks: tasks/live_ruleset.yml
+
+    - name: Assert the ruleset is back
+      ansible.builtin.assert:
+        that: _live_ruleset.stdout == _ruleset_before
+        fail_msg: "Before:\n{{ _ruleset_before }}\nAfter:\n{{ _live_ruleset.stdout }}"
+
+    # -- Idempotence ---------------------------------------------------------
+
+    - name: Apply the role again
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.iptables
+      vars:
+        iptables_use_nftables: "{{ molecule_iptables_rules_nft }}"
+        iptables_inf_ext: [ext0, ext1, br-ext]
+        iptables_ports:
+          - { port: 14020, protocol: tcp }
+          - { port: 14003, protocol: tcp }
+        iptables_ipv4_forward_enable: true
+        iptables_input_rules: "{{ molecule_iptables_rules_example_input }}"
+        iptables_forward_rules: "{{ molecule_iptables_rules_example_forward }}"
+
+    - name: Read the ruleset after the second apply
+      ansible.builtin.include_tasks: tasks/live_ruleset.yml
+
+    - name: Stat the files after the second apply
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _files_after
+      loop: "{{ _rules_files }}"
+
+    - name: Assert nothing changed
+      ansible.builtin.assert:
+        that:
+          - _live_ruleset.stdout == _ruleset_before
+          - _files_after.results | map(attribute='stat.mtime') | list == _files_before.results | map(attribute='stat.mtime') | list
+          - _files_after.results | map(attribute='stat.checksum') | list == _files_before.results | map(attribute='stat.checksum') | list
+        fail_msg: "Before:\n{{ _ruleset_before }}\nAfter:\n{{ _live_ruleset.stdout }}"
+
+    - name: Probe the example once more
+      ansible.builtin.include_tasks: tasks/rules_probe.yml
+      vars:
+        probes_name: example, applied again
+        probes: "{{ molecule_iptables_rules_example_probes }}"

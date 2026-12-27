@@ -218,13 +218,14 @@
     # v6 FORWARD must have the same ct state RELATED,ESTABLISHED accept +
     # INVALID drop shortcut as v4 FORWARD. Without it transit ESTABLISHED
     # falls back to the default FORWARD policy — which is fine today, but
-    # fragile if someone tightens the policy later. The `IP6T` literal in
-    # the regex distinguishes the v6 rule from the v4 one.
+    # fragile if someone tightens the policy later.
     - name: Assert v6 MPIG-FORWARD carries the conntrack shortcut
       ansible.builtin.assert:
         that:
-          - _snapshots['list'] is search('IP6T.* -A MPIG-FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT')
-          - _snapshots['list'] is search('IP6T.* -A MPIG-FORWARD -m state --state INVALID -j DROP')
+          - "'\n-A MPIG-FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT\n' in _v6_rules"
+          - "'\n-A MPIG-FORWARD -m state --state INVALID -j DROP\n' in _v6_rules"
+      vars:
+        _v6_rules: "{{ _snapshots['list'].split('ipv6_rules()')[1] }}"
 
     # iptables_snat_rules: cover every optional-field branch of the
     # template. Each rule renders exactly one line inside MPIG-POSTROUTING
@@ -737,6 +738,35 @@
       changed_when: false
       failed_when: _probe_multi_blocked.rc == 0
 
+    # -- Re-applying never opens a closed port ------------------------------
+
+    - name: Install the test tool
+      ansible.builtin.copy:
+        src: nettest.py
+        dest: /tmp/molecule-nettest.py
+        mode: "0644"
+
+    # The open port shows that the client gets through at all.
+    - name: Connect without a pause while the rules are re-applied
+      ansible.builtin.command:
+        cmd: >-
+          python3 /tmp/molecule-nettest.py hammer {{ molecule_iptables_netns_a }}
+          {{ molecule_iptables_peer_ip_a }} {{ molecule_iptables_host_ip_a }} {{ item.port }} {{ item.times }}
+          /usr/local/sbin/mini-pig-firewall-apply
+      register: _hammer
+      changed_when: true
+      loop:
+        - { port: "{{ molecule_iptables_allowed_port }}", times: 1 }
+        - { port: "{{ molecule_iptables_blocked_port }}", times: 40 }
+
+    - name: Assert no connection reached the closed port
+      ansible.builtin.assert:
+        that:
+          - (_hammer.results[0].stdout | from_json).open > 0
+          - (_hammer.results[1].stdout | from_json).attempts > 40
+          - (_hammer.results[1].stdout | from_json).open == 0
+        fail_msg: "{{ _hammer.results | map(attribute='stdout') | list }}"
+
     # Port range (iptables LOW:HIGH): a port inside connects; one just outside
     # (listener up) is dropped — tests the boundary, not just one open port.
 
@@ -873,9 +903,9 @@
     - name: Assert every invalid config was rejected by validation
       ansible.builtin.assert:
         that:
-          - _negcases | length == 10 + (molecule_iptables_forward_rules_invalid | length)
+          - _negcases | length == 7
           - _negcases | select('search', '=applied') | list | length == 0
-          - _negcases | select('search', '=rejected') | list | length == 10 + (molecule_iptables_forward_rules_invalid | length)
+          - _negcases | select('search', '=rejected') | list | length == 7
         fail_msg: |
           One or more invalid configs were NOT rejected by tasks/validate.yml.
           Outcomes (want all `=rejected`):
@@ -896,6 +926,19 @@
           - port: "{{ molecule_iptables_allowed_port }}"
             protocol: tcp
         iptables_drift_check_interval: 0
+        iptables_external_ping_enable: true
+        iptables_external_ping_limit: 600
+
+    # AGENTS.md P17: 5 pings a second pass at 600/minute and not at the 10/minute
+    # the converge applied. A kept hashlimit bucket would keep the old rate.
+    - name: Ping at a rate only the new limit allows
+      ansible.builtin.command:
+        cmd: >-
+          nsenter -n/var/run/netns/{{ molecule_iptables_netns_a }}
+          ping -c 20 -i 0.2 -W 1 {{ molecule_iptables_host_ip_a }}
+      register: _ping_new_limit
+      changed_when: false
+      failed_when: "' 20 received' not in _ping_new_limit.stdout"
 
     - name: Stat firewall timer after interval=0 apply (must be absent)
       ansible.builtin.stat:

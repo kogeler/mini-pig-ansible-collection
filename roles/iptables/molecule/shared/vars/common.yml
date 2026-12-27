@@ -96,230 +96,72 @@ molecule_iptables_snat_both_ports_dport: 8082
 molecule_iptables_snat_randomized_ip_a: "192.0.2.20"
 molecule_iptables_snat_randomized_ip_b: "192.0.2.21"
 
-# iptables_forward_rules fixtures (forward_* scenarios). Same veth pairs with
-# IPv6 on top; the `_alt_` addresses are ones no rule allows.
-molecule_iptables_host_ip6_a: "2001:db8:a::1"
-molecule_iptables_peer_ip6_a: "2001:db8:a::2"
-molecule_iptables_peer_alt_ip_a: "192.0.2.3"
-molecule_iptables_peer_alt_ip6_a: "2001:db8:a::3"
-molecule_iptables_host_ip6_b: "2001:db8:b::1"
-molecule_iptables_peer_ip6_b: "2001:db8:b::2"
-molecule_iptables_peer_alt_ip_b: "198.51.100.3"
-molecule_iptables_peer_alt_ip6_b: "2001:db8:b::3"
+# Malformed entries of the rule lists, wrong on both backends. `list` is the
+# chain, forward by default.
+molecule_iptables_rules_invalid:
+  - { name: "rule-not-a-mapping", rule: "ext0" }
+  - { name: "rule-unknown-field", rule: { input_inf: "ext0", protocol: tcp, dport: 443 } }
+  - { name: "rule-no-interface", rule: { family: ipv4, protocol: tcp, dst_port: 443 } }
+  - { name: "rule-input-no-interface", list: input, rule: { action: drop } }
+  - { name: "rule-input-output-inf", list: input, rule: { input_inf: "ext0", output_inf: "ext1" } }
+  - { name: "rule-output-input-inf", list: output, rule: { input_inf: "ext0" } }
+  - { name: "rule-interface-list", rule: { input_inf: ["ext0", "ext1"] } }
+  - { name: "rule-bare-plus", rule: { input_inf: "+" } }
+  - { name: "rule-bare-star", rule: { output_inf: "*" } }
+  - { name: "rule-boolean-interface", rule: { input_inf: true } }
+  - { name: "rule-shell-in-interface", rule: { input_inf: "ext0; id" } }
+  - { name: "rule-newline-in-interface", rule: { input_inf: "ext0\n" } }
+  - { name: "rule-unknown-action", rule: { input_inf: "ext0", action: deny } }
+  - { name: "rule-unknown-state", rule: { input_inf: "ext0", state: established } }
+  - { name: "rule-unknown-family", rule: { input_inf: "ext0", family: ipv5 } }
+  - { name: "rule-protocol-all", rule: { input_inf: "ext0", protocol: all } }
+  - { name: "rule-protocol-zero", rule: { input_inf: "ext0", protocol: 0 } }
+  - { name: "rule-protocol-list", rule: { input_inf: "ext0", protocol: "tcp,udp" } }
+  - { name: "rule-icmp-both-families", rule: { input_inf: "ext0", protocol: icmp } }
+  - { name: "rule-icmp-ipv6", rule: { input_inf: "ext0", family: ipv6, protocol: 1 } }
+  - { name: "rule-icmpv6-ipv4", rule: { input_inf: "ext0", family: ipv4, protocol: icmpv6 } }
+  - { name: "rule-icmp-type-no-protocol", rule: { input_inf: "ext0", family: ipv4, icmp_type: echo-request } }
+  - { name: "rule-dst-port-no-protocol", rule: { input_inf: "ext0", dst_port: 443 } }
+  - { name: "rule-src-port-no-protocol", rule: { input_inf: "ext0", src_port: 443 } }
+  - { name: "rule-port-other-protocol", rule: { input_inf: "ext0", protocol: gre, dst_port: 443 } }
+  - { name: "rule-null-port", rule: { input_inf: "ext0", protocol: tcp, dst_port: null } }
+  - { name: "rule-both-src-v4-only", rule: { input_inf: "ext0", src_v4: "192.0.2.0/24" } }
+  - { name: "rule-both-dst-v6-only", list: output, rule: { output_inf: "ext0", dst_v6: "2001:db8::/32" } }
+  - { name: "rule-both-crossed", rule: { input_inf: "ext0", src_v4: "192.0.2.0/24", dst_v6: "2001:db8::/32" } }
+  - { name: "rule-ipv6-with-v4", rule: { input_inf: "ext0", family: ipv6, src_v4: "192.0.2.0/24" } }
+  - { name: "rule-ipv4-with-v6", rule: { input_inf: "ext0", family: ipv4, dst_v6: "2001:db8::/32" } }
+  - { name: "rule-v4-in-v6-field", list: input, rule: { input_inf: "ext0", family: ipv6, src_v6: "192.0.2.0/24" } }
+  - { name: "rule-v6-in-v4-field", rule: { input_inf: "ext0", family: ipv4, src_v4: "2001:db8::/32" } }
+  - { name: "rule-empty-address", rule: { input_inf: "ext0", family: ipv6, src_v6: "" } }
+  - { name: "rule-hostname-source", rule: { input_inf: "ext0", family: ipv4, src_v4: "example.org" } }
+  - { name: "rule-negate-not-a-list", rule: { input_inf: "ext0", negate: input_inf } }
+  - { name: "rule-negate-unset-field", rule: { input_inf: "ext0", negate: [dst_port] } }
+  - { name: "rule-negate-protocol", rule: { input_inf: "ext0", protocol: tcp, negate: [protocol] } }
+  - { name: "rule-negate-twice", rule: { input_inf: "ext0", negate: [input_inf, input_inf] } }
+  - name: "rule-negate-one-family"
+    rule: { input_inf: "ext0", dst_v4: "10.0.0.0/8", dst_v6: "fc00::/7", negate: [dst_v4] }
+  - { name: "rule-negate-everything", rule: { input_inf: "ext0", family: ipv4, src_v4: "0.0.0.0/0", negate: [src_v4] } }
+  - { name: "rule-comment-quote", rule: { input_inf: "ext0", comment: 'say "hi"' } }
+  - { name: "rule-comment-newline", rule: { input_inf: "ext0", comment: "one\ntwo" } }
+  - { name: "rule-comment-long", rule: { input_inf: "ext0", comment: "{{ 'c' * 129 }}" } }
+  - { name: "rule-log-prefix-long", rule: { input_inf: "ext0", log_prefix: "{{ 'p' * 30 }}" } }
+  - { name: "rule-log-prefix-dollar", rule: { input_inf: "ext0", log_prefix: "$x: " } }
+  - { name: "rule-match-newline", rule: { input_inf: "ext0", match: "-m mark\n--mark 1" } }
 
-molecule_iptables_bridge: "br-ext"
-molecule_iptables_bridge_netns_a: "ipt_brns_a"
-molecule_iptables_bridge_netns_b: "ipt_brns_b"
-molecule_iptables_bridge_host_ip6: "2001:db8:c::1"
-molecule_iptables_bridge_ip_a: "203.0.113.2"
-molecule_iptables_bridge_ip_b: "203.0.113.3"
-molecule_iptables_bridge_ip6_a: "2001:db8:c::2"
-molecule_iptables_bridge_ip6_b: "2001:db8:c::3"
-
-molecule_iptables_fwd_dir: /opt/molecule-forward
-molecule_iptables_fwd_port: 14001
-molecule_iptables_fwd_neighbour_port: 14002
-molecule_iptables_fwd_udp_port: 14003
-molecule_iptables_fwd_egress_port: 14004
-molecule_iptables_fwd_sport: 15001
-molecule_iptables_fwd_ports:
-  - "{{ molecule_iptables_fwd_port }}"
-  - "{{ molecule_iptables_fwd_neighbour_port }}"
-  - "{{ molecule_iptables_fwd_udp_port }}"
-  - "{{ molecule_iptables_fwd_egress_port }}"
-
-molecule_iptables_forward_rules:
-  # Every field except src_port.
-  - input_inf: "{{ molecule_iptables_inf_a }}"
-    output_inf: "{{ molecule_iptables_inf_b }}"
-    src_v4: "{{ molecule_iptables_peer_ip_a }}"
-    dst_v4: "{{ molecule_iptables_peer_ip_b }}"
-    src_v6: "{{ molecule_iptables_peer_ip6_a }}"
-    dst_v6: "{{ molecule_iptables_peer_ip6_b }}"
-    protocol: tcp
-    dst_port: "{{ molecule_iptables_fwd_port }}"
-  # Ingress interface only, both ports.
-  - input_inf: "{{ molecule_iptables_inf_a }}"
-    protocol: udp
-    src_port: "{{ molecule_iptables_fwd_sport }}"
-    dst_port: "{{ molecule_iptables_fwd_udp_port }}"
-  # Egress interface only.
-  - output_inf: "{{ molecule_iptables_inf_b }}"
-    protocol: tcp
-    dst_port: "{{ molecule_iptables_fwd_egress_port }}"
-  # One family, no other restriction.
-  - input_inf: "{{ molecule_iptables_bridge }}"
-    output_inf: "{{ molecule_iptables_bridge }}"
-    family: ipv6
-  # Protocol without a port; matches no test traffic.
-  - output_inf: "dummy-out"
-    family: ipv4
-    protocol: udp
-
-# Dropped without the rules, open with them.
-molecule_iptables_fwd_probes_open:
-  - name: "v4 all fields"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip_a }}"
-    dst: "{{ molecule_iptables_peer_ip_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-  - name: "v4 udp with source port"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip_a }}"
-    dst: "{{ molecule_iptables_peer_ip_b }}"
-    port: "{{ molecule_iptables_fwd_udp_port }}"
-    proto: udp
-    sport: "{{ molecule_iptables_fwd_sport }}"
-  - name: "v4 egress interface only"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip_a }}"
-    dst: "{{ molecule_iptables_peer_ip_b }}"
-    port: "{{ molecule_iptables_fwd_egress_port }}"
-  - name: "v6 all fields"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip6_a }}"
-    dst: "{{ molecule_iptables_peer_ip6_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-  - name: "v6 udp with source port"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip6_a }}"
-    dst: "{{ molecule_iptables_peer_ip6_b }}"
-    port: "{{ molecule_iptables_fwd_udp_port }}"
-    proto: udp
-    sport: "{{ molecule_iptables_fwd_sport }}"
-  - name: "v6 egress interface only"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip6_a }}"
-    dst: "{{ molecule_iptables_peer_ip6_b }}"
-    port: "{{ molecule_iptables_fwd_egress_port }}"
-  - name: "v6 inside the bridge"
-    from: "{{ molecule_iptables_bridge_netns_a }}"
-    src: "{{ molecule_iptables_bridge_ip6_a }}"
-    dst: "{{ molecule_iptables_bridge_ip6_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-
-# Dropped with the rules too.
-molecule_iptables_fwd_probes_dropped:
-  - name: "v4 neighbour port"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip_a }}"
-    dst: "{{ molecule_iptables_peer_ip_b }}"
-    port: "{{ molecule_iptables_fwd_neighbour_port }}"
-  - name: "v4 foreign source"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_alt_ip_a }}"
-    dst: "{{ molecule_iptables_peer_ip_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-  - name: "v4 foreign destination"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip_a }}"
-    dst: "{{ molecule_iptables_peer_alt_ip_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-  - name: "v4 other protocol"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip_a }}"
-    dst: "{{ molecule_iptables_peer_ip_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-    proto: udp
-  - name: "v4 foreign source port"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip_a }}"
-    dst: "{{ molecule_iptables_peer_ip_b }}"
-    port: "{{ molecule_iptables_fwd_udp_port }}"
-    proto: udp
-  - name: "v4 other ingress interface"
-    from: "{{ molecule_iptables_netns_b }}"
-    src: "{{ molecule_iptables_peer_ip_b }}"
-    dst: "{{ molecule_iptables_peer_ip_a }}"
-    port: "{{ molecule_iptables_fwd_udp_port }}"
-    proto: udp
-    sport: "{{ molecule_iptables_fwd_sport }}"
-  - name: "v4 other egress interface"
-    from: "{{ molecule_iptables_netns_b }}"
-    src: "{{ molecule_iptables_peer_ip_b }}"
-    dst: "{{ molecule_iptables_peer_ip_a }}"
-    port: "{{ molecule_iptables_fwd_egress_port }}"
-  - name: "v4 host INPUT"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip_a }}"
-    dst: "{{ molecule_iptables_host_ip_a }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-  - name: "v6 neighbour port"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip6_a }}"
-    dst: "{{ molecule_iptables_peer_ip6_b }}"
-    port: "{{ molecule_iptables_fwd_neighbour_port }}"
-  - name: "v6 foreign source"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_alt_ip6_a }}"
-    dst: "{{ molecule_iptables_peer_ip6_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-  - name: "v6 foreign destination"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip6_a }}"
-    dst: "{{ molecule_iptables_peer_alt_ip6_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-  - name: "v6 other protocol"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip6_a }}"
-    dst: "{{ molecule_iptables_peer_ip6_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-    proto: udp
-  - name: "v6 foreign source port"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip6_a }}"
-    dst: "{{ molecule_iptables_peer_ip6_b }}"
-    port: "{{ molecule_iptables_fwd_udp_port }}"
-    proto: udp
-  - name: "v6 other ingress interface"
-    from: "{{ molecule_iptables_netns_b }}"
-    src: "{{ molecule_iptables_peer_ip6_b }}"
-    dst: "{{ molecule_iptables_peer_ip6_a }}"
-    port: "{{ molecule_iptables_fwd_udp_port }}"
-    proto: udp
-    sport: "{{ molecule_iptables_fwd_sport }}"
-  - name: "v6 other egress interface"
-    from: "{{ molecule_iptables_netns_b }}"
-    src: "{{ molecule_iptables_peer_ip6_b }}"
-    dst: "{{ molecule_iptables_peer_ip6_a }}"
-    port: "{{ molecule_iptables_fwd_egress_port }}"
-  - name: "v6 host INPUT"
-    from: "{{ molecule_iptables_netns_a }}"
-    src: "{{ molecule_iptables_peer_ip6_a }}"
-    dst: "{{ molecule_iptables_host_ip6_a }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-  - name: "v4 inside the bridge"
-    from: "{{ molecule_iptables_bridge_netns_a }}"
-    src: "{{ molecule_iptables_bridge_ip_a }}"
-    dst: "{{ molecule_iptables_bridge_ip_b }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-  - name: "v6 host INPUT on the bridge"
-    from: "{{ molecule_iptables_bridge_netns_a }}"
-    src: "{{ molecule_iptables_bridge_ip6_a }}"
-    dst: "{{ molecule_iptables_bridge_host_ip6 }}"
-    port: "{{ molecule_iptables_fwd_port }}"
-
-# Backend-independent malformed iptables_forward_rules entries.
-molecule_iptables_forward_rules_invalid:
-  - { name: "fwdr-no-interface", rule: { family: ipv4, protocol: tcp, dst_port: 443 } }
-  - { name: "fwdr-unknown-family", rule: { input_inf: "ext0", family: ipv5 } }
-  - { name: "fwdr-unknown-protocol", rule: { input_inf: "ext0", protocol: icmp } }
-  - { name: "fwdr-unknown-field", rule: { input_inf: "ext0", protocol: tcp, dport: 443 } }
-  - { name: "fwdr-dst-port-no-protocol", rule: { input_inf: "ext0", dst_port: 443 } }
-  - { name: "fwdr-src-port-no-protocol", rule: { input_inf: "ext0", src_port: 443 } }
-  - { name: "fwdr-both-src-v4-only", rule: { input_inf: "ext0", src_v4: "192.0.2.0/24" } }
-  - { name: "fwdr-both-dst-v6-only", rule: { input_inf: "ext0", dst_v6: "2001:db8::/32" } }
-  - { name: "fwdr-both-crossed", rule: { input_inf: "ext0", src_v4: "192.0.2.0/24", dst_v6: "2001:db8::/32" } }
-  - { name: "fwdr-ipv6-with-v4", rule: { input_inf: "ext0", family: ipv6, src_v4: "192.0.2.0/24" } }
-  - { name: "fwdr-ipv4-with-v6", rule: { input_inf: "ext0", family: ipv4, dst_v6: "2001:db8::/32" } }
-  - { name: "fwdr-v4-in-v6-field", rule: { input_inf: "ext0", family: ipv6, src_v6: "192.0.2.0/24" } }
-  - { name: "fwdr-v6-in-v4-field", rule: { input_inf: "ext0", family: ipv4, src_v4: "2001:db8::/32" } }
-  - { name: "fwdr-empty-address", rule: { input_inf: "ext0", family: ipv6, src_v6: "" } }
-  - { name: "fwdr-null-port", rule: { input_inf: "ext0", protocol: tcp, dst_port: null } }
-  - { name: "fwdr-interface-list", rule: { input_inf: ["ext0", "ext1"] } }
-  - { name: "fwdr-bare-plus", rule: { input_inf: "+" } }
-  - { name: "fwdr-bare-star", rule: { output_inf: "*" } }
-  - { name: "fwdr-boolean-interface", rule: { input_inf: true } }
-  - { name: "fwdr-hostname-source", rule: { input_inf: "ext0", family: ipv4, src_v4: "example.org" } }
-  - { name: "fwdr-shell-in-interface", rule: { input_inf: "ext0; id" } }
-  - { name: "fwdr-not-a-mapping", rule: "ext0" }
+# Wrong on one backend only: values and conditions in the other dialect.
+molecule_iptables_rules_invalid_ipt:
+  - { name: "ipt-dash-range", rule: { input_inf: "ext0", protocol: tcp, dst_port: "{{ molecule_iptables_range_spec_nft }}" } }
+  - { name: "ipt-star-iface", list: output, rule: { output_inf: "ext*" } }
+  - { name: "ipt-braces", rule: { input_inf: "ext0", family: ipv4, dst_v4: "{{ molecule_iptables_multi_src_v4_nft }}" } }
+  - { name: "ipt-icmp-type-set", rule: { input_inf: "ext0", family: ipv4, protocol: icmp, icmp_type: "{ 0, 8 }" } }
+  - name: "ipt-negated-list"
+    rule: { input_inf: "ext0", family: ipv4, dst_v4: "{{ molecule_iptables_multi_src_v4_ipt }}", negate: [dst_v4] }
+  - { name: "ipt-nft-match", rule: { input_inf: "ext0", match: "meta mark 1" } }
+  - { name: "ipt-odd-quote", rule: { input_inf: "ext0", match: '-m mark --mark 1 "' } }
+molecule_iptables_rules_invalid_nft:
+  - { name: "nft-colon-range", rule: { input_inf: "ext0", protocol: tcp, src_port: "{{ molecule_iptables_range_spec_ipt }}" } }
+  - { name: "nft-plus-iface", list: input, rule: { input_inf: "ext+" } }
+  - { name: "nft-bare-comma", rule: { input_inf: "ext0", family: ipv6, src_v6: "2001:db8:1::/64,2001:db8:2::/64" } }
+  - { name: "nft-icmp-type-comma", rule: { input_inf: "ext0", family: ipv4, protocol: icmp, icmp_type: "0,8" } }
+  - { name: "nft-ipt-match", rule: { input_inf: "ext0", match: "-m mark --mark 1" } }
+  - { name: "nft-match-comment", rule: { input_inf: "ext0", match: "meta mark 1 #" } }

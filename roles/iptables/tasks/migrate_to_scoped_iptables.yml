@@ -8,49 +8,22 @@
 # scoped backend. Guarded at the include site in tasks/iptables.yml and
 # runs only while legacy artefacts are still on disk.
 
-# Atomic wipe runs only when an iptables-persistent footprint is
-# present. Flush + chain create + anchor install per table in a single
-# transaction so the host is never observed without firewall coverage.
-- name: iptables | migrate | Atomic legacy wipe + scoped bootstrap (one-shot)
+# Runs only when an iptables-persistent footprint is present. The MPIG-* chains
+# are filled next to the legacy rules first; then one transaction per table
+# keeps them and their anchors and drops the rest, foreign chains included.
+- name: iptables | migrate | Replace the legacy ruleset with the scoped one (one-shot)
   ansible.builtin.shell:
     cmd: |
       set -euo pipefail
-      /usr/sbin/iptables-restore <<'IPT_EOF'
-      *filter
-      :INPUT ACCEPT [0:0]
-      :FORWARD ACCEPT [0:0]
-      :OUTPUT ACCEPT [0:0]
-      :MPIG-INPUT - [0:0]
-      :MPIG-FORWARD - [0:0]
-      :MPIG-OUTPUT - [0:0]
-      -A INPUT -m comment --comment "mini-pig firewall: INPUT" -j MPIG-INPUT
-      -A FORWARD -m comment --comment "mini-pig firewall: FORWARD" -j MPIG-FORWARD
-      -A OUTPUT -m comment --comment "mini-pig firewall: OUTPUT" -j MPIG-OUTPUT
-      COMMIT
-      *nat
-      :PREROUTING ACCEPT [0:0]
-      :INPUT ACCEPT [0:0]
-      :OUTPUT ACCEPT [0:0]
-      :POSTROUTING ACCEPT [0:0]
-      :MPIG-PREROUTING - [0:0]
-      :MPIG-POSTROUTING - [0:0]
-      -A PREROUTING -m comment --comment "mini-pig firewall: PREROUTING" -j MPIG-PREROUTING
-      -A POSTROUTING -m comment --comment "mini-pig firewall: POSTROUTING" -j MPIG-POSTROUTING
-      COMMIT
-      IPT_EOF
-      /usr/sbin/ip6tables-restore <<'IP6T_EOF'
-      *filter
-      :INPUT ACCEPT [0:0]
-      :FORWARD ACCEPT [0:0]
-      :OUTPUT ACCEPT [0:0]
-      :MPIG-INPUT - [0:0]
-      :MPIG-FORWARD - [0:0]
-      :MPIG-OUTPUT - [0:0]
-      -A INPUT -m comment --comment "mini-pig firewall: INPUT" -j MPIG-INPUT
-      -A FORWARD -m comment --comment "mini-pig firewall: FORWARD" -j MPIG-FORWARD
-      -A OUTPUT -m comment --comment "mini-pig firewall: OUTPUT" -j MPIG-OUTPUT
-      COMMIT
-      IP6T_EOF
+      /usr/local/sbin/mini-pig-firewall-apply --apply-iptables
+      own_rules() {
+          sed -nE 's/^(:[A-Z]+) (ACCEPT|DROP) /\1 ACCEPT /
+              /^(\*|COMMIT$|:[A-Z]+ ACCEPT |:MPIG-|-A MPIG-|-A [A-Z]+ .*-j MPIG-)/p'
+      }
+      for table in filter nat; do
+          /usr/sbin/iptables-save -t "$table" | own_rules | /usr/sbin/iptables-restore -w
+      done
+      /usr/sbin/ip6tables-save -t filter | own_rules | /usr/sbin/ip6tables-restore -w
   args:
     executable: /bin/bash
   changed_when: true

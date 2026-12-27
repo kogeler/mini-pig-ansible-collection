@@ -183,6 +183,32 @@
       changed_when: true
 
     # -- First apply: legacy → scoped migration -----------------------------
+    # A client connects to a closed port without a pause while the role
+    # replaces the rules; verify checks that it never got through.
+    - name: Install the test tool
+      ansible.builtin.copy:
+        src: ../../shared/files/nettest.py
+        dest: /tmp/molecule-nettest.py
+        mode: "0644"
+
+    - name: Answer on the closed port
+      ansible.builtin.command:
+        cmd: >-
+          systemd-run --collect --unit=molecule-answer --property=Type=notify
+          python3 /tmp/molecule-nettest.py serve ''
+          {{ molecule_iptables_blocked_port }}-{{ molecule_iptables_blocked_port }}
+      changed_when: true
+
+    - name: Connect to it during the migration
+      ansible.builtin.command:
+        cmd: >-
+          systemd-run --collect --unit=molecule-hammer
+          --property=StandardOutput=truncate:/tmp/molecule-scoped-migration-hammer.json
+          python3 /tmp/molecule-nettest.py hammer {{ molecule_iptables_netns_a }}
+          {{ molecule_iptables_peer_ip_a }} {{ molecule_iptables_host_ip_a }} {{ molecule_iptables_blocked_port }} 1
+          sh -c 'until [ -e /tmp/molecule-migrated ]; do sleep 0.2; done'
+      changed_when: true
+
     - name: Apply current role over legacy persisted state (first apply)
       ansible.builtin.include_role:
         name: kogeler.mini_pig.iptables
@@ -205,6 +231,23 @@
         iptables_ipv4_forward_enable: true
         iptables_ext_inf_masquerade: true
 
+    - name: Stop connecting
+      ansible.builtin.file:
+        path: /tmp/molecule-migrated
+        state: touch
+        mode: "0644"
+
+    - name: Wait for the count
+      ansible.builtin.wait_for:
+        path: /tmp/molecule-scoped-migration-hammer.json
+        search_regex: attempts
+        timeout: 10
+
+    - name: Stop answering on the closed port
+      ansible.builtin.systemd:
+        name: molecule-answer.service
+        state: stopped
+
     # -- Re-create foreign KUBE-* state post-migration ----------------------
     # The first apply performed the one-shot atomic wipe; the second apply
     # below must leave this state alone (steady-state preservation).
@@ -220,6 +263,30 @@
         - iptables -w -t nat -A KUBE-POSTROUTING -m comment --comment molecule-foreign-nat -j RETURN
       changed_when: false
       failed_when: false
+
+    # -- A host set up by 1.5.0 ----------------------------------------------
+    # files/apply-1.5.0.sh is the script 1.5.0 rendered from the variables of
+    # the second apply. It added the rules one by one, the role now loads them
+    # in one transaction.
+    - name: Put the script of 1.5.0 in place
+      ansible.builtin.copy:
+        src: apply-1.5.0.sh
+        dest: /usr/local/sbin/mini-pig-firewall-apply
+        mode: "0755"
+
+    - name: Apply the rules the way 1.5.0 did
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/mini-pig-firewall-apply
+      changed_when: true
+
+    - name: Read the ruleset of 1.5.0
+      ansible.builtin.include_tasks: ../shared/tasks/live_ruleset.yml
+      vars:
+        live_nft: false
+
+    - name: Remember the ruleset of 1.5.0
+      ansible.builtin.set_fact:
+        _ruleset_1_5_0: "{{ _live_ruleset.stdout }}"
 
     # -- Second apply: steady-state, must preserve KUBE-* -------------------
     - name: Apply current role a second time (steady state)
@@ -241,8 +308,37 @@
             protocol: tcp
             dst_port: "{{ molecule_iptables_allowed_port }}"
             dst_address: "{{ molecule_iptables_peer_ip_b }}"
+        iptables_forward_rules:
+          - input_inf: "{{ molecule_iptables_inf_a }}"
+            output_inf: "{{ molecule_iptables_inf_b }}"
+            src_v4: "192.0.2.0/24,203.0.113.0/24"
+            src_v6: "2001:db8:a::/64"
+            protocol: tcp
+            dst_port: "14001:14004"
+        iptables_snat_rules:
+          - to_source: 192.0.2.11
+            protocol: udp
+            dst_port: 51820
+            output_inf: "{{ molecule_iptables_inf_a }}"
         iptables_ipv4_forward_enable: true
         iptables_ext_inf_masquerade: true
+        iptables_external_ping_enable: true
+        iptables_disable_local_output: true
+
+    - name: Read the ruleset after the upgrade
+      ansible.builtin.include_tasks: ../shared/tasks/live_ruleset.yml
+      vars:
+        live_nft: false
+
+    # The whole ruleset: foreign chains and rules, anchors, MPIG-* chains. The
+    # limit in the name of the ping buckets is new, see AGENTS.md P17.
+    - name: Assert the upgrade left the same ruleset
+      ansible.builtin.assert:
+        that:
+          - "'KUBE-FORWARD' in _ruleset_1_5_0"
+          - "'--hashlimit-name icmp-req ' in _ruleset_1_5_0"
+          - _live_ruleset.stdout | regex_replace('(--hashlimit-name icmp(v6)?-re[qp])-10 ', '\\1 ') == _ruleset_1_5_0
+        fail_msg: "1.5.0:\n{{ _ruleset_1_5_0 }}\nNow:\n{{ _live_ruleset.stdout }}"
 
     - name: Capture scoped iptables-save after migration
       ansible.builtin.command:

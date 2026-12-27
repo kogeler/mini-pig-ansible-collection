@@ -1,0 +1,17 @@
+---
+# Run `probes` (molecule_iptables_rules_*) at once; fails if one ends other than
+# its `want`. Connections and neighbours of an earlier batch are forgotten first.
+- name: "rules: forget connections and neighbours — {{ probes_name }}"
+  ansible.builtin.command:
+    cmd: "{{ item }}"
+  changed_when: false
+  loop:
+    - conntrack -F
+    - ip neigh flush all
+    - ip -all netns exec ip neigh flush all
+
+- name: "rules: probe — {{ probes_name }}"
+  ansible.builtin.command:
+    cmd: "python3 {{ molecule_iptables_rules_dir }}/nettest.py probe"
+    stdin: "{{ {'hosts': molecule_iptables_rules_hosts, 'probes': probes} | to_json }}"
+  changed_when: false

@@ -145,6 +145,20 @@
           Empty iptables_randomized_ext_ips should leave the
           mpig-randomized-snat.* files absent, but they exist on disk.
 
+    - name: Read the count of connections made during the migration
+      ansible.builtin.slurp:
+        src: /tmp/molecule-scoped-migration-hammer.json
+      register: _hammer_raw
+
+    - name: Assert none reached the closed port
+      ansible.builtin.assert:
+        that:
+          - _hammer.attempts > 40
+          - _hammer.open == 0
+        fail_msg: "{{ _hammer.open }} of {{ _hammer.attempts }} connections got through"
+      vars:
+        _hammer: "{{ _hammer_raw.content | b64decode | from_json }}"
+
     - name: Start nc listener on allowed port after migration
       ansible.builtin.command:
         cmd: "nc -l -k 0.0.0.0 {{ molecule_iptables_allowed_port }}"

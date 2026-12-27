@@ -27,8 +27,19 @@ iptables_forwarded_ports: []
 #    forwarded_port: 443
 #    protocol: tcp
 #    src_v4: 10.0.0.0/8
-# FORWARD allow rules for new connections, IPv4 and IPv6. `input_inf` and/or
-# `output_inf` is required; an omitted field is not matched on.
+# Rules for new connections per chain, IPv4 and IPv6: checked in list order, the
+# first match decides. The three lists take the same fields (README "Rule lists").
+# An interface is required, an omitted field is not matched on. Values are in the
+# dialect of the selected backend; the examples below are nftables.
+# To the host, before the rules made from `iptables_ports`.
+iptables_input_rules: []
+#  # machines behind internal bridges reach only DNS and DHCP on the host
+#  - input_inf: "lab-*"
+#    protocol: udp
+#    dst_port: "{ 53, 67, 547 }"
+#  - input_inf: "lab-*"
+#    action: drop  # accept (default), drop or reject
+# Through the host, before the drop of new connections from `iptables_inf_ext`.
 iptables_forward_rules: []
 #  # traffic that enters and leaves the same bridge
 #  - input_inf: br-ext
@@ -45,6 +56,19 @@ iptables_forward_rules: []
 #  - input_inf: eth0
 #    src_v4: 192.0.2.0/24
 #    src_v6: 2001:db8:1::/64
+# From the host, before the rules of `iptables_disable_local_output`.
+iptables_output_rules: []
+#  # SMTP only to the relay
+#  - output_inf: eth0
+#    family: ipv4
+#    dst_v4: 192.0.2.25
+#    negate: [dst_v4]
+#    protocol: tcp
+#    dst_port: 25
+#    action: reject
+#    log_prefix: "smtp: "
+# Log lines per rule with `log_prefix`: <number>/<second|minute|hour|day>.
+iptables_rules_log_limit: "10/minute"
 iptables_docker_ports: []
 #  - port: 80
 #    protocol: tcp
