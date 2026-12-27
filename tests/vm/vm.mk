@@ -5,6 +5,7 @@
 #   <scenario>-vm-up         start the VMs, write their SSH config
 #   <scenario>-vm-destroy    remove them, also what an interrupted run left
 #   <scenario>-vm-status
+#   vm-destroy               remove the VMs of every scenario of the role
 #
 # In a GitHub Actions job the runner itself is the test host, as `ubuntu2604`.
 
@@ -23,20 +24,20 @@ VM_CI         := $(filter true,$(GITHUB_ACTIONS))
 VM_USED       := $(if $(VM_CI),ubuntu2604,$(VM_MACHINES))
 VM_ALL        := $(shell sed -n 's/^  - name: //p' $(VM_DIR)/base.yml)
 VM_SCENARIOS  := $(patsubst $(VM_ROLE)/molecule/%/molecule.yml,%,$(wildcard $(VM_ROLE)/molecule/*/molecule.yml))
-# Vagrant processes share state in ~/.vagrant.d: one at a time.
+# Concurrent Vagrant processes lock each other out (they share ~/.vagrant.d).
 VM_LOCK       = flock $(VM_STATE_ROOT)/lock
 VM_STATE_ROOT := $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/molecule-vm
 # Names a checkout's own VMs, so that two checkouts do not share them.
 VM_CHECKOUT   := $(shell printf %s '$(VM_ROLE)' | cksum | cut -d' ' -f1)
 
-empty :=
-space := $(empty) $(empty)
-comma := ,
-VM_LIMIT := $(if $(VM_USED),-- --limit $(subst $(space),$(comma),$(strip $(VM_USED))))
 VM_BASES := -c $(VM_DIR)/base.yml $(if $(wildcard $(VM_ROLE)/molecule/shared/base.yml),-c molecule/shared/base.yml)
 
 vm_id    = $(notdir $(VM_ROLE))-$1-$(VM_CHECKOUT)
 vm_state = $(VM_STATE_ROOT)/$(call vm_id,$1)
+# $1: scenario, $2: action. A subset of the machines goes in as a config:
+# `--limit` is not accepted by every action.
+vm_molecule = cd $(VM_ROLE) && $(MOLECULE) $(VM_BASES) $(if $(VM_USED),-c $(call vm_state,$1)/platforms.yml) $2 -s $1
+vm_platforms = $(if $(VM_USED),printf 'platforms:\n' > $(call vm_state,$1)/platforms.yml; printf '  - name: %s\n' $(VM_USED) >> $(call vm_state,$1)/platforms.yml,true)
 
 .PHONY: vm-preflight
 vm-preflight:
@@ -89,11 +90,16 @@ endif
 $1-vm-test:
 	$$(MAKE) $1-vm-destroy
 	$$(MAKE) $1-vm-up
-	cd $(VM_ROLE) && $(MOLECULE) $(VM_BASES) test -s $1 $(VM_LIMIT)
+	@$(call vm_platforms,$1)
+	$(call vm_molecule,$1,test)
 	$$(MAKE) $1-vm-destroy
 
 $(foreach a,prepare converge idempotence verify,$1-vm-$a): $1-vm-%:
-	cd $(VM_ROLE) && $(MOLECULE) $(VM_BASES) $$* -s $1 $(VM_LIMIT)
+	@$(call vm_platforms,$1)
+	$(call vm_molecule,$1,$$*)
 endef
+
+.PHONY: vm-destroy
+vm-destroy: $(VM_SCENARIOS:%=%-vm-destroy)
 
 $(foreach s,$(VM_SCENARIOS),$(eval $(call VM_SCENARIO_TARGETS,$s)))

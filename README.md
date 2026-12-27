@@ -91,6 +91,9 @@ Run a scenario locally:
 ```bash
 cd roles/<role>
 molecule -c molecule/shared/base.yml test -s <scenario>
+
+# iptables (virtual machines)
+make -C roles/iptables/molecule <scenario>-vm-test
 ```
 
 ## License

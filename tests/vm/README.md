@@ -33,8 +33,15 @@ Hosts are named after the platforms: `debian13`, `ubuntu2604`, `debian12`.
 Playbooks use `hosts: all`. The harness config is merged first, then
 `molecule/shared/base.yml` if the role has one, then the scenario.
 
-Another repository can copy this directory as it is: nothing in it names a role
-or this collection.
+Set `VM_MACHINES`, `VM_MEM_MB` or `VM_CPUS` before the `include` to change the
+defaults for a role. The images are the same for all roles.
+
+## Use it in another repository
+
+Nothing here names a role or this collection, but `vm.mk` expects the layout
+`<role>/molecule/{Makefile,<scenario>/molecule.yml}`. Copy the directory, and in
+CI run `make -C <role>/molecule <scenario>-vm-test`, one scenario per job (here:
+the last step of `.github/workflows/molecule.yml`).
 
 ## Targets
 
@@ -47,6 +54,7 @@ or this collection.
 | `<scenario>-vm-prepare`, `-converge`, `-idempotence`, `-verify` | One Molecule action on the running VMs |
 | `<scenario>-vm-status` | Show the VMs |
 | `<scenario>-vm-destroy` | Remove them, also what an interrupted run left |
+| `vm-destroy` | The same for every scenario of the role |
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -54,8 +62,9 @@ or this collection.
 | `VM_MEM_MB` | `1024` | Memory of each VM |
 | `VM_CPUS` | `2` | vCPUs of each VM |
 
-Each scenario of each checkout has VMs of its own, so scenarios can run at the
-same time. State is in `~/.cache/molecule-vm/`.
+Each scenario of each checkout has VMs of its own; state is in
+`~/.cache/molecule-vm/`. Still run one scenario at a time: every Molecule start
+reinstalls the collection into the user's `~/.ansible/collections`.
 
 ## Requirements
 

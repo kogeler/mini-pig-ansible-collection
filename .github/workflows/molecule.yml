@@ -19,6 +19,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check the VM harness script
+        run: shellcheck tests/vm/runner.sh
+
       - name: Build matrix
         id: build-matrix
         run: |
@@ -36,7 +39,7 @@ jobs:
           # plugins / runtime redirects). When any of these change we run
           # every ENABLE_CI scenario across all roles, not just the ones
           # whose role files changed.
-          GLOBAL_PATTERN='^(galaxy\.yml|tests/vm/|\.github/workflows/molecule\.yml|\.ansible-lint|plugins/|meta/runtime\.yml|requirements\.yml)'
+          GLOBAL_PATTERN='^(galaxy\.yml|tests/vm/|\.github/scripts/|\.github/workflows/molecule\.yml|\.ansible-lint|plugins/|meta/runtime\.yml|requirements\.yml)'
           if echo "$CHANGED_FILES" | grep -qE "$GLOBAL_PATTERN"; then
             GLOBAL_CHANGE="true"
             echo "Global change detected — will run every ENABLE_CI scenario:"
@@ -107,6 +110,7 @@ jobs:
       # image does not document crun, and Podman's `crun | runc` dependency
       # can be satisfied by Docker's runc, so install it explicitly.
       - name: Install crun
+        if: ${{ hashFiles(format('ansible_collections/kogeler/mini_pig/roles/{0}/molecule/ENABLE_VM', matrix.role)) == '' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends crun
@@ -118,15 +122,7 @@ jobs:
 
       - name: Install collection dependencies
         working-directory: ansible_collections/kogeler/mini_pig
-        run: |
-          python3 -c "
-          import yaml, subprocess, sys
-          with open('galaxy.yml') as f:
-              deps = yaml.safe_load(f).get('dependencies', {})
-          for name, ver in deps.items():
-              spec = f'{name}:{ver}' if ver else name
-              subprocess.check_call(['ansible-galaxy', 'collection', 'install', spec, '--force'])
-          "
+        run: python3 .github/scripts/install_collections.py
 
       - name: Run ansible-lint
         working-directory: ansible_collections/kogeler/mini_pig/roles/${{ matrix.role }}
