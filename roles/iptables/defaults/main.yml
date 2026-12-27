@@ -27,6 +27,24 @@ iptables_forwarded_ports: []
 #    forwarded_port: 443
 #    protocol: tcp
 #    src_v4: 10.0.0.0/8
+# FORWARD allow rules for new connections, IPv4 and IPv6. `input_inf` and/or
+# `output_inf` is required; an omitted field is not matched on.
+iptables_forward_rules: []
+#  # traffic that enters and leaves the same bridge
+#  - input_inf: br-ext
+#    output_inf: br-ext
+#    family: ipv6  # ipv4, ipv6 or both (default)
+#  # HTTPS from outside to one internal range
+#  - input_inf: eth0
+#    output_inf: br-int
+#    family: ipv6
+#    dst_v6: 2001:db8:42::/64
+#    protocol: tcp
+#    dst_port: 443
+#  # `both` needs the address restriction for each family
+#  - input_inf: eth0
+#    src_v4: 192.0.2.0/24
+#    src_v6: 2001:db8:1::/64
 iptables_docker_ports: []
 #  - port: 80
 #    protocol: tcp

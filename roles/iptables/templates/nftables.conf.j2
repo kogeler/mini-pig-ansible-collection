@@ -17,6 +17,16 @@ Layout mirrors the iptables templates 1:1:
   * `table ip mpig_nat`     ↔ rules.v4 *nat
 The `mpig_` prefix is the ownership boundary.
 -#}
+{# Match part of one iptables_forward_rules entry; unset fields add no clause. #}
+{% macro forward_match(rule, l3, ver) %}
+{% if rule.input_inf is defined %}iifname "{{ rule.input_inf }}" {% endif %}
+{% if rule.output_inf is defined %}oifname "{{ rule.output_inf }}" {% endif %}
+{% if rule['src_' ~ ver] is defined %}{{ l3 }} saddr {{ rule['src_' ~ ver] }} {% endif %}
+{% if rule['dst_' ~ ver] is defined %}{{ l3 }} daddr {{ rule['dst_' ~ ver] }} {% endif %}
+{% if rule.src_port is defined %}{{ rule.protocol }} sport {{ rule.src_port }} {% endif %}
+{% if rule.dst_port is defined %}{{ rule.protocol }} dport {{ rule.dst_port }} {% endif %}
+{% if rule.protocol is defined and rule.src_port is not defined and rule.dst_port is not defined %}meta l4proto {{ rule.protocol }} {% endif %}
+{% endmacro %}
 #!/usr/sbin/nft -f
 
 add table ip mpig_filter
@@ -77,6 +87,9 @@ table ip mpig_filter {
 {% else %}
         iifname "{{ port.forwarded_inf }}" ip saddr {{ port.src_v4 | default('0.0.0.0/0') }} {{ port.protocol }} dport {{ port.forwarded_port }} ct state new accept
 {% endif %}
+{% endfor %}
+{% for rule in iptables_forward_rules if rule.family | default('both') != 'ipv6' %}
+        {{ forward_match(rule, 'ip', 'v4') }}ct state new accept
 {% endfor %}
 {% for inf in _iptables_inf_ext_list %}
         iifname "{{ inf }}" ct state new drop
@@ -142,6 +155,9 @@ table ip6 mpig_filter {
         type filter hook forward priority filter; policy accept;
         ct state related,established accept
         ct state invalid drop
+{% for rule in iptables_forward_rules if rule.family | default('both') != 'ipv4' %}
+        {{ forward_match(rule, 'ip6', 'v6') }}ct state new accept
+{% endfor %}
 {% for inf in _iptables_inf_ext_list %}
         iifname "{{ inf }}" ct state new drop
 {% endfor %}
@@ -193,13 +209,13 @@ table ip mpig_nat {
 {#- Translate `-p proto -m proto --sport X --dport Y` into nft:
     * `protocol` alone (no ports) → `meta l4proto <proto>` (the bare keyword
       `tcp`/`udp` is only valid as the prefix of a port match in nft).
-    * `protocol` plus `src_port`/`dst_port` → `<proto> sport X dport Y` (the
-      protocol keyword introduces the port-match block once).
+    * `protocol` plus `src_port`/`dst_port` → `<proto> sport X <proto> dport Y`
+      (nft needs the protocol keyword before each port match).
     * Neither protocol nor ports → no L4 match at all (e.g. dst_address-only
       rules). Validation in tasks/main.yml guarantees that whenever a port
       IS set, protocol is also set, so we never emit a bare port match. -#}
 {% set has_ports = (rule.src_port is defined and rule.src_port) or (rule.dst_port is defined and rule.dst_port) -%}
-        {% if rule.output_inf is defined and rule.output_inf %}oifname "{{ rule.output_inf }}" {% endif %}{% if rule.dst_address is defined and rule.dst_address %}ip daddr {{ rule.dst_address }} {% endif %}{% if has_ports %}{{ rule.protocol }}{% if rule.src_port is defined and rule.src_port %} sport {{ rule.src_port }}{% endif %}{% if rule.dst_port is defined and rule.dst_port %} dport {{ rule.dst_port }}{% endif %} {% elif rule.protocol is defined and rule.protocol %}meta l4proto {{ rule.protocol }} {% endif %}snat to {{ rule.to_source }}
+        {% if rule.output_inf is defined and rule.output_inf %}oifname "{{ rule.output_inf }}" {% endif %}{% if rule.dst_address is defined and rule.dst_address %}ip daddr {{ rule.dst_address }} {% endif %}{% if has_ports %}{% if rule.src_port is defined and rule.src_port %}{{ rule.protocol }} sport {{ rule.src_port }} {% endif %}{% if rule.dst_port is defined and rule.dst_port %}{{ rule.protocol }} dport {{ rule.dst_port }} {% endif %}{% elif rule.protocol is defined and rule.protocol %}meta l4proto {{ rule.protocol }} {% endif %}snat to {{ rule.to_source }}
 {% endfor %}
 {% if iptables_ext_inf_masquerade | bool %}
 {% for inf in _iptables_inf_ext_list %}
