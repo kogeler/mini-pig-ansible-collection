@@ -27,6 +27,8 @@ provisioner:
     group_vars:
       all:
         ansible_host: "{{ inventory_hostname }}"
+        # The login user of every box; roles may refer to it.
+        ansible_user: vagrant
         ansible_ssh_common_args: "-F ${VM_SSH_CONFIG}"
 
 ansible:

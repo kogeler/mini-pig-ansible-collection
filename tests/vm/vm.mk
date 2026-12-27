@@ -1,7 +1,8 @@
 # VM targets for a role's molecule/Makefile; usage and variables: README.md.
 #
 #   <scenario>-vm-test       fresh VMs, the whole scenario, VMs removed on success
-#   <scenario>-vm-converge   also prepare, idempotence, verify: on the VMs as they are
+#   <scenario>-vm-converge   also prepare, idempotence, verify, side-effect: on the
+#                            VMs as they are
 #   <scenario>-vm-up         start the VMs, write their SSH config
 #   <scenario>-vm-destroy    remove them, also what an interrupted run left
 #   <scenario>-vm-status
@@ -45,7 +46,7 @@ vm-preflight:
 	  || { echo "ERROR: /dev/kvm is missing or not accessible (user in the kvm group?)" >&2; exit 1; }
 
 define VM_SCENARIO_TARGETS
-.PHONY: $(foreach a,up destroy status test prepare converge idempotence verify,$1-vm-$a)
+.PHONY: $(foreach a,up destroy status test prepare converge idempotence verify side-effect,$1-vm-$a)
 
 $1-vm-%: export VM_PREFIX := $(call vm_id,$1)_
 $1-vm-%: export VM_SSH_CONFIG := $(call vm_state,$1)/ssh-config
@@ -83,7 +84,7 @@ $1-vm-test:
 	$(call vm_molecule,$1,test)
 	$$(MAKE) $1-vm-destroy
 
-$(foreach a,prepare converge idempotence verify,$1-vm-$a): $1-vm-%:
+$(foreach a,prepare converge idempotence verify side-effect,$1-vm-$a): $1-vm-%:
 	@$(call vm_platforms,$1)
 	$(call vm_molecule,$1,$$*)
 endef
