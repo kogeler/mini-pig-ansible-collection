@@ -817,7 +817,7 @@
 
     # -- iptables_external_ping_enable: ICMP echo must be allowed ----------
 
-    - name: Ping container from extns_a (echo-request must be ACCEPTed)
+    - name: Ping host from extns_a (echo-request must be ACCEPTed)
       ansible.builtin.command:
         cmd: >-
           nsenter -n/var/run/netns/{{ molecule_iptables_netns_a }}
@@ -917,9 +917,3 @@
           but leave the apply script in place. Got:
             timer exists: {{ _off_path_timer_stat.stat.exists }}
             apply exists: {{ _off_path_apply_stat.stat.exists }}
-
-    # Last: these re-apply the role with their own rules.
-    - name: Verify iptables_forward_rules on real traffic
-      ansible.builtin.include_tasks: tasks/verify_forward_rules.yml
-      vars:
-        fwd_nft: false

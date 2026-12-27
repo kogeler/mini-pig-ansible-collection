@@ -2,8 +2,8 @@
 # Molecule scenario defaults shared by every scenario play. Defined once
 # here so converge / verify / prepare read the same source of truth.
 
-# Two veth pairs simulate "external" interfaces inside the molecule
-# container. Each peer end lives in its own network namespace so traffic
+# Two veth pairs simulate "external" interfaces inside the test
+# VM. Each peer end lives in its own network namespace so traffic
 # entering the main netns through `extN` actually traverses the INPUT
 # chain on `-i extN` — without this, locally-originated traffic to a
 # dummy interface's IP is delivered via `lo` and the firewall is
@@ -90,25 +90,23 @@ molecule_iptables_snat_both_ports_dport: 8082
 # scenario asserts the rules land at positions 1..N (winning the
 # first-match race against any rules below) and carry the
 # `mpig_snat_randomized` comment marker that the recurring timer uses
-# for cleanup. Neither IP belongs to the test container, so SNAT never
+# for cleanup. Neither IP belongs to the test VM, so SNAT never
 # actually rewrites any probe traffic (which uses ports 12345-12349,
 # not 80/443).
 molecule_iptables_snat_randomized_ip_a: "192.0.2.20"
 molecule_iptables_snat_randomized_ip_b: "192.0.2.21"
 
-# iptables_forward_rules fixtures (tasks/verify_forward_rules.yml). Same veth
-# pairs with IPv6 on top; `_alt_` is a second extns_a address no rule allows.
+# iptables_forward_rules fixtures (forward_* scenarios). Same veth pairs with
+# IPv6 on top; the `_alt_` addresses are ones no rule allows.
 molecule_iptables_host_ip6_a: "2001:db8:a::1"
 molecule_iptables_peer_ip6_a: "2001:db8:a::2"
-molecule_iptables_host_ip6_b: "2001:db8:b::1"
-molecule_iptables_peer_ip6_b: "2001:db8:b::2"
-molecule_iptables_subnet6_b: "2001:db8:b::/64"
 molecule_iptables_peer_alt_ip_a: "192.0.2.3"
 molecule_iptables_peer_alt_ip6_a: "2001:db8:a::3"
-molecule_iptables_fwd_port: 14001
-molecule_iptables_fwd_neighbour_port: 14002
+molecule_iptables_host_ip6_b: "2001:db8:b::1"
+molecule_iptables_peer_ip6_b: "2001:db8:b::2"
+molecule_iptables_peer_alt_ip_b: "198.51.100.3"
+molecule_iptables_peer_alt_ip6_b: "2001:db8:b::3"
 
-# Bridge with one port in each of two extra netns.
 molecule_iptables_bridge: "br-ext"
 molecule_iptables_bridge_netns_a: "ipt_brns_a"
 molecule_iptables_bridge_netns_b: "ipt_brns_b"
@@ -118,26 +116,188 @@ molecule_iptables_bridge_ip_b: "203.0.113.3"
 molecule_iptables_bridge_ip6_a: "2001:db8:c::2"
 molecule_iptables_bridge_ip6_b: "2001:db8:c::3"
 
+molecule_iptables_fwd_dir: /opt/molecule-forward
+molecule_iptables_fwd_port: 14001
+molecule_iptables_fwd_neighbour_port: 14002
+molecule_iptables_fwd_udp_port: 14003
+molecule_iptables_fwd_egress_port: 14004
+molecule_iptables_fwd_sport: 15001
+molecule_iptables_fwd_ports:
+  - "{{ molecule_iptables_fwd_port }}"
+  - "{{ molecule_iptables_fwd_neighbour_port }}"
+  - "{{ molecule_iptables_fwd_udp_port }}"
+  - "{{ molecule_iptables_fwd_egress_port }}"
+
 molecule_iptables_forward_rules:
+  # Every field except src_port.
   - input_inf: "{{ molecule_iptables_inf_a }}"
     output_inf: "{{ molecule_iptables_inf_b }}"
     src_v4: "{{ molecule_iptables_peer_ip_a }}"
-    dst_v4: "{{ molecule_iptables_subnet_b }}"
+    dst_v4: "{{ molecule_iptables_peer_ip_b }}"
     src_v6: "{{ molecule_iptables_peer_ip6_a }}"
-    dst_v6: "{{ molecule_iptables_subnet6_b }}"
+    dst_v6: "{{ molecule_iptables_peer_ip6_b }}"
     protocol: tcp
     dst_port: "{{ molecule_iptables_fwd_port }}"
+  # Ingress interface only, both ports.
+  - input_inf: "{{ molecule_iptables_inf_a }}"
+    protocol: udp
+    src_port: "{{ molecule_iptables_fwd_sport }}"
+    dst_port: "{{ molecule_iptables_fwd_udp_port }}"
+  # Egress interface only.
+  - output_inf: "{{ molecule_iptables_inf_b }}"
+    protocol: tcp
+    dst_port: "{{ molecule_iptables_fwd_egress_port }}"
+  # One family, no other restriction.
   - input_inf: "{{ molecule_iptables_bridge }}"
     output_inf: "{{ molecule_iptables_bridge }}"
     family: ipv6
-  # Render-only: the remaining field combinations.
+  # Protocol without a port; matches no test traffic.
   - output_inf: "dummy-out"
     family: ipv4
     protocol: udp
-  - input_inf: "dummy-in"
-    protocol: udp
-    src_port: 5353
-    dst_port: 5354
+
+# Dropped without the rules, open with them.
+molecule_iptables_fwd_probes_open:
+  - name: "v4 all fields"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip_a }}"
+    dst: "{{ molecule_iptables_peer_ip_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+  - name: "v4 udp with source port"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip_a }}"
+    dst: "{{ molecule_iptables_peer_ip_b }}"
+    port: "{{ molecule_iptables_fwd_udp_port }}"
+    proto: udp
+    sport: "{{ molecule_iptables_fwd_sport }}"
+  - name: "v4 egress interface only"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip_a }}"
+    dst: "{{ molecule_iptables_peer_ip_b }}"
+    port: "{{ molecule_iptables_fwd_egress_port }}"
+  - name: "v6 all fields"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip6_a }}"
+    dst: "{{ molecule_iptables_peer_ip6_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+  - name: "v6 udp with source port"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip6_a }}"
+    dst: "{{ molecule_iptables_peer_ip6_b }}"
+    port: "{{ molecule_iptables_fwd_udp_port }}"
+    proto: udp
+    sport: "{{ molecule_iptables_fwd_sport }}"
+  - name: "v6 egress interface only"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip6_a }}"
+    dst: "{{ molecule_iptables_peer_ip6_b }}"
+    port: "{{ molecule_iptables_fwd_egress_port }}"
+  - name: "v6 inside the bridge"
+    from: "{{ molecule_iptables_bridge_netns_a }}"
+    src: "{{ molecule_iptables_bridge_ip6_a }}"
+    dst: "{{ molecule_iptables_bridge_ip6_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+
+# Dropped with the rules too.
+molecule_iptables_fwd_probes_dropped:
+  - name: "v4 neighbour port"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip_a }}"
+    dst: "{{ molecule_iptables_peer_ip_b }}"
+    port: "{{ molecule_iptables_fwd_neighbour_port }}"
+  - name: "v4 foreign source"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_alt_ip_a }}"
+    dst: "{{ molecule_iptables_peer_ip_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+  - name: "v4 foreign destination"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip_a }}"
+    dst: "{{ molecule_iptables_peer_alt_ip_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+  - name: "v4 other protocol"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip_a }}"
+    dst: "{{ molecule_iptables_peer_ip_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+    proto: udp
+  - name: "v4 foreign source port"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip_a }}"
+    dst: "{{ molecule_iptables_peer_ip_b }}"
+    port: "{{ molecule_iptables_fwd_udp_port }}"
+    proto: udp
+  - name: "v4 other ingress interface"
+    from: "{{ molecule_iptables_netns_b }}"
+    src: "{{ molecule_iptables_peer_ip_b }}"
+    dst: "{{ molecule_iptables_peer_ip_a }}"
+    port: "{{ molecule_iptables_fwd_udp_port }}"
+    proto: udp
+    sport: "{{ molecule_iptables_fwd_sport }}"
+  - name: "v4 other egress interface"
+    from: "{{ molecule_iptables_netns_b }}"
+    src: "{{ molecule_iptables_peer_ip_b }}"
+    dst: "{{ molecule_iptables_peer_ip_a }}"
+    port: "{{ molecule_iptables_fwd_egress_port }}"
+  - name: "v4 host INPUT"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip_a }}"
+    dst: "{{ molecule_iptables_host_ip_a }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+  - name: "v6 neighbour port"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip6_a }}"
+    dst: "{{ molecule_iptables_peer_ip6_b }}"
+    port: "{{ molecule_iptables_fwd_neighbour_port }}"
+  - name: "v6 foreign source"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_alt_ip6_a }}"
+    dst: "{{ molecule_iptables_peer_ip6_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+  - name: "v6 foreign destination"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip6_a }}"
+    dst: "{{ molecule_iptables_peer_alt_ip6_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+  - name: "v6 other protocol"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip6_a }}"
+    dst: "{{ molecule_iptables_peer_ip6_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+    proto: udp
+  - name: "v6 foreign source port"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip6_a }}"
+    dst: "{{ molecule_iptables_peer_ip6_b }}"
+    port: "{{ molecule_iptables_fwd_udp_port }}"
+    proto: udp
+  - name: "v6 other ingress interface"
+    from: "{{ molecule_iptables_netns_b }}"
+    src: "{{ molecule_iptables_peer_ip6_b }}"
+    dst: "{{ molecule_iptables_peer_ip6_a }}"
+    port: "{{ molecule_iptables_fwd_udp_port }}"
+    proto: udp
+    sport: "{{ molecule_iptables_fwd_sport }}"
+  - name: "v6 other egress interface"
+    from: "{{ molecule_iptables_netns_b }}"
+    src: "{{ molecule_iptables_peer_ip6_b }}"
+    dst: "{{ molecule_iptables_peer_ip6_a }}"
+    port: "{{ molecule_iptables_fwd_egress_port }}"
+  - name: "v6 host INPUT"
+    from: "{{ molecule_iptables_netns_a }}"
+    src: "{{ molecule_iptables_peer_ip6_a }}"
+    dst: "{{ molecule_iptables_host_ip6_a }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+  - name: "v4 inside the bridge"
+    from: "{{ molecule_iptables_bridge_netns_a }}"
+    src: "{{ molecule_iptables_bridge_ip_a }}"
+    dst: "{{ molecule_iptables_bridge_ip_b }}"
+    port: "{{ molecule_iptables_fwd_port }}"
+  - name: "v6 host INPUT on the bridge"
+    from: "{{ molecule_iptables_bridge_netns_a }}"
+    src: "{{ molecule_iptables_bridge_ip6_a }}"
+    dst: "{{ molecule_iptables_bridge_host_ip6 }}"
+    port: "{{ molecule_iptables_fwd_port }}"
 
 # Backend-independent malformed iptables_forward_rules entries.
 molecule_iptables_forward_rules_invalid:
@@ -159,3 +319,7 @@ molecule_iptables_forward_rules_invalid:
   - { name: "fwdr-interface-list", rule: { input_inf: ["ext0", "ext1"] } }
   - { name: "fwdr-bare-plus", rule: { input_inf: "+" } }
   - { name: "fwdr-bare-star", rule: { output_inf: "*" } }
+  - { name: "fwdr-boolean-interface", rule: { input_inf: true } }
+  - { name: "fwdr-hostname-source", rule: { input_inf: "ext0", family: ipv4, src_v4: "example.org" } }
+  - { name: "fwdr-shell-in-interface", rule: { input_inf: "ext0; id" } }
+  - { name: "fwdr-not-a-mapping", rule: "ext0" }

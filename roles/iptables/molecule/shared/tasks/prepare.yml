@@ -9,7 +9,7 @@
 #
 # Module-coverage gap: Ansible (core + community.general) does NOT
 # ship modules for kernel-level `ip link add type veth`, `ip link
-# set <X> up`, `ip addr add`, or `ip route add`.
+# set <X> up`, `ip addr`, or `ip route`.
 # `community.general.ip_netns` does cover `ip netns add/del`, but
 # pulling community.general in just for that one task is not worth
 # the dep weight on CI lint runners that don't ship it by default —
@@ -17,7 +17,7 @@
 # explicit idempotency guard.
 #
 # `ip netns exec` is avoided: it tries to remount /sys inside
-# this container and fails with EPERM. We enter the netns with
+# a container and fails with EPERM. We enter the netns with
 # `nsenter -n /var/run/netns/<name>` (which only setns()'s the net
 # namespace) and reach the peer veth from there.
 
@@ -73,18 +73,11 @@
   loop_control:
     label: "{{ item.item }}"
 
-# `ip addr add` returns "RTNETLINK answers: File exists" (rc=2) when
-# the address is already configured. Treat that exact case as ok-but-
-# unchanged; any other failure still fails. rc=0 ⇒ address was newly
-# added ⇒ task reports changed and the diff is real.
+# `replace` changes nothing when the address or route is already there.
 - name: Configure IP on host-netns veth ends
   ansible.builtin.command:
-    cmd: "ip addr add {{ item.ip }}/24 dev {{ item.inf }}"
-  register: _host_addr_add
-  failed_when:
-    - _host_addr_add.rc != 0
-    - "'File exists' not in (_host_addr_add.stderr | default(''))"
-  changed_when: _host_addr_add.rc == 0
+    cmd: "ip addr replace {{ item.ip }}/24 dev {{ item.inf }}"
+  changed_when: false
   loop:
     - inf: "{{ molecule_iptables_inf_a }}"
       ip: "{{ molecule_iptables_host_ip_a }}"
@@ -125,12 +118,8 @@
   ansible.builtin.command:
     cmd: >-
       nsenter -n/var/run/netns/{{ item.netns }}
-      ip addr add {{ item.peer_ip }}/24 dev {{ item.peer_iface }}
-  register: _peer_addr_add
-  failed_when:
-    - _peer_addr_add.rc != 0
-    - "'File exists' not in (_peer_addr_add.stderr | default(''))"
-  changed_when: _peer_addr_add.rc == 0
+      ip addr replace {{ item.peer_ip }}/24 dev {{ item.peer_iface }}
+  changed_when: false
   loop:
     - netns: "{{ molecule_iptables_netns_a }}"
       peer_iface: peer_a
@@ -141,18 +130,12 @@
   loop_control:
     label: "{{ item.netns }}"
 
-# `ip route add` returns "File exists" (rc=2) when the route is already
-# present. Same idempotency-by-stderr pattern as `ip addr add` above.
 - name: Configure default route in external netns
   ansible.builtin.command:
     cmd: >-
       nsenter -n/var/run/netns/{{ item.netns }}
-      ip route add default via {{ item.host_ip }}
-  register: _peer_route_add
-  failed_when:
-    - _peer_route_add.rc != 0
-    - "'File exists' not in (_peer_route_add.stderr | default(''))"
-  changed_when: _peer_route_add.rc == 0
+      ip route replace default via {{ item.host_ip }}
+  changed_when: false
   loop:
     - netns: "{{ molecule_iptables_netns_a }}"
       host_ip: "{{ molecule_iptables_host_ip_a }}"

@@ -2,8 +2,9 @@
 ##
 ##   <scenario>-vm-<action>
 ##
-## Scenarios: default, nftables, scoped_migration
-## Actions:   test up prepare converge verify status destroy
+## Scenarios: default, nftables, scoped_migration, forward_iptables,
+##            forward_nftables
+## Actions:   test up prepare converge verify status destroy; `vm-destroy` for all
 ##
 ##   make default-vm-test
 ##   make nftables-vm-test VM_MACHINES=debian12

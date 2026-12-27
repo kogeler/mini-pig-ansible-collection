@@ -2,7 +2,7 @@
 # nftables scenario: native nft backend. nft 1.0.6 on Debian 12 rejects
 # `destroy table`, so that platform must stay.
 #
-# Shared config (platforms, deps, verifier, host_vars defaults, callbacks_enabled)
+# Shared config (platforms, deps, verifier, callbacks_enabled)
 # lives in `../shared/base.yml` — injected via
 # `molecule -c molecule/shared/base.yml`. Scenario-local converge/verify
 # files cover the nft-specific behaviour (fresh apply in nft mode,

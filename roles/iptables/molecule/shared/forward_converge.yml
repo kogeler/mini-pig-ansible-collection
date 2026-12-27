@@ -1,0 +1,63 @@
+---
+# forward_iptables / forward_nftables: the role with an empty
+# iptables_forward_rules (new connections are dropped), then with
+# molecule_iptables_forward_rules, which verify probes.
+- name: Converge
+  hosts: all
+  vars_files:
+    - vars/common.yml
+  vars:
+    iptables_use_nftables: "{{ molecule_iptables_fwd_nft }}"
+    iptables_inf_ext:
+      - "{{ molecule_iptables_inf_a }}"
+      - "{{ molecule_iptables_inf_b }}"
+      - "{{ molecule_iptables_bridge }}"
+    iptables_ipv4_forward_enable: true
+  tasks:
+    - name: Build the topology
+      ansible.builtin.include_tasks: tasks/forward_topology.yml
+
+    # Docker jumps to DOCKER-USER from the top of FORWARD: the IPv4 probes then
+    # also pass MPIG-DOCKER-USER. The role only stats the unit.
+    - name: Imitate a Docker host
+      when: not molecule_iptables_fwd_nft
+      block:
+        - name: Add a stub docker.service
+          ansible.builtin.copy:
+            content: "[Service]\nExecStart=/bin/true\n"
+            dest: /lib/systemd/system/docker.service
+            mode: "0644"
+
+        - name: Create DOCKER-USER
+          ansible.builtin.iptables:
+            chain: DOCKER-USER
+            chain_management: true
+
+        - name: Jump to DOCKER-USER first
+          ansible.builtin.iptables:
+            chain: FORWARD
+            action: insert
+            jump: DOCKER-USER
+
+    - name: Apply the role without forward rules
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.iptables
+
+    # Connections of an earlier run would still be established.
+    - name: Forget tracked connections
+      ansible.builtin.command:
+        cmd: conntrack -F
+      changed_when: true
+
+    - name: Probe without forward rules
+      ansible.builtin.include_tasks: tasks/forward_probe.yml
+      loop: "{{ molecule_iptables_fwd_probes_open | map('combine', {'want': 'dropped'}) | list }}"
+      loop_control:
+        loop_var: probe
+        label: "{{ probe.name }}"
+
+    - name: Apply the role with forward rules
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.iptables
+      vars:
+        iptables_forward_rules: "{{ molecule_iptables_forward_rules }}"

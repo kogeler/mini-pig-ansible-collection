@@ -1027,7 +1027,7 @@
       failed_when: _probe_nft_dnat.rc != 0
 
     # -- ICMP rate-limit accept rule -------------------------------------
-    - name: Ping container from extns_a (nft, echo-request must be ACCEPTed)
+    - name: Ping host from extns_a (nft, echo-request must be ACCEPTed)
       ansible.builtin.command:
         cmd: >-
           nsenter -n/var/run/netns/{{ molecule_iptables_netns_a }}
@@ -1102,9 +1102,3 @@
           An nft-dialect mismatch was NOT rejected by tasks/validate.yml.
           Outcomes (want all `=rejected`):
           {{ _negcases_nft }}
-
-    # Last: these re-apply the role with their own rules.
-    - name: Verify iptables_forward_rules on real traffic
-      ansible.builtin.include_tasks: ../shared/tasks/verify_forward_rules.yml
-      vars:
-        fwd_nft: true

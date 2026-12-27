@@ -524,9 +524,9 @@ device on top of the bridge, if there is one. Ports are visible only to
 `-m physdev`. Source (checked on v6.12):
 <https://github.com/torvalds/linux/blob/v6.12/net/bridge/br_netfilter_hooks.c>.
 
-**`br_netfilter` in user namespaces.** Kernel mainline after v7.3 disables it
-in network namespaces owned by a non-initial user namespace, and stable
-kernels may carry the change. In rootless Podman or LXD the module can be
+**`br_netfilter` in user namespaces.** Mainline after v7.3 disables it in
+network namespaces owned by a non-initial user namespace; stable has the change
+since v7.3.11. In rootless Podman or LXD the module can be
 loaded while `/proc/sys/net/bridge` is missing and bridged frames skip
 `FORWARD`.
 
@@ -535,6 +535,8 @@ top of `FORWARD`, and `MPIG-DOCKER-USER` drops new connections from external
 interfaces before `MPIG-FORWARD` is reached. IPv4 rules are therefore also
 rendered there as `RETURN`: the packet goes on to Docker's chains and then to
 the accept in `MPIG-FORWARD`. `iptables_forwarded_ports` does not do this.
+Allow lists add up, as they do in nft: a wide forward rule also opens ports
+that `iptables_docker_ports` restricts by source.
 
 **One-family address with `family: both` is an error.** `src_v4` alone would
 leave the IPv6 rule without a source match, so an entry meant to be narrow
@@ -607,6 +609,8 @@ Full final runs:
 make default-vm-test
 make scoped_migration-vm-test
 make nftables-vm-test
+make forward_iptables-vm-test
+make forward_nftables-vm-test
 ```
 
 Every scenario has its own `debian13`, `ubuntu2604` and `debian12`. Useful
@@ -868,6 +872,15 @@ There are two SNAT mechanisms. Keep them separate.
 - It starts from iptables mode and its Dockerfile installs `iptables`,
   so it does not prove behaviour on a direct fresh nft-only host
   without the `iptables` binary.
+
+### `forward_iptables`, `forward_nftables`
+
+- `iptables_forward_rules` on real traffic, one scenario per backend because
+  nft → iptables is refused on one host. Playbooks: `shared/forward_*.yml`,
+  probe tables: `shared/vars/common.yml`.
+- Converge probes the allowed connections with an empty list first (all
+  dropped), verify probes them with the rules. A probe is `open`, `dropped` or
+  an error, so a refused connection does not pass for a drop.
 
 ## Review checklist for future changes
 

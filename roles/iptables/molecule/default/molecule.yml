@@ -1,7 +1,7 @@
 ---
 # Default scenario: scoped iptables backend.
 #
-# Shared config (platforms, deps, verifier, host_vars defaults, callbacks_enabled,
+# Shared config (platforms, deps, verifier, callbacks_enabled,
 # default playbooks) lives in `../shared/base.yml` — injected via
 # `molecule -c molecule/shared/base.yml`. Only scenario-specific bits
 # live here.

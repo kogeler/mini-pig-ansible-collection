@@ -190,6 +190,8 @@ How it differs from `iptables_forwarded_ports`:
 | Match | Ingress interface, protocol and port (all required) | Any combination of the fields above |
 | Docker host, scoped iptables backend | Not added to `DOCKER-USER`, so the drop there still applies on external interfaces | IPv4 rules are also added to `MPIG-DOCKER-USER` as `RETURN` |
 
+The allow lists add up: a connection passes if any of them matches. A wide forward rule therefore also opens published container ports, including those `iptables_docker_ports` restricts by source. Set `dst_v4` / `dst_v6` or `output_inf` to keep it narrow.
+
 These rules never open the host itself (`INPUT`). They also do not override drops made by other firewall managers, such as Docker's own `FORWARD` policy next to the nftables backend.
 
 Routing IPv6 needs `net.ipv6.conf.all.forwarding=1`. The role does not set it; the host owner does. Traffic that stays inside one bridge does not need it. Bridged frames reach `FORWARD` only while `br_netfilter` is active, and rules then match the bridge name, not its ports.
@@ -429,9 +431,7 @@ Both paths perform an **atomic, one-shot wipe** of the role-owned iptables-nft t
 
 ## Molecule
 
-The role ships with three Molecule scenarios. They run on virtual machines through the shared harness ([`tests/vm/`](../../tests/vm/README.md)): Debian 13, Ubuntu 26.04 and Debian 12 (the oldest supported nft, 1.0.6) locally, Ubuntu 26.04 in CI.
-
-`default` and `nftables` also probe `iptables_forward_rules` with real IPv4 and IPv6 traffic, routed and inside a bridge with `br_netfilter`.
+The role ships with five Molecule scenarios. They run on virtual machines through the shared harness ([`tests/vm/`](../../tests/vm/README.md)): Debian 13, Ubuntu 26.04 and Debian 12 (the oldest supported nft, 1.0.6) locally, Ubuntu 26.04 in CI.
 
 ### Scenarios
 
@@ -440,6 +440,7 @@ The role ships with three Molecule scenarios. They run on virtual machines throu
 | `default` | exercises the scoped iptables backend, multiple `iptables_inf_ext` shapes, every `iptables_snat_rules` template branch, the native nft randomized-SNAT chain at `priority srcnat - 10`, the drift-check timer, and a packet-level distribution probe (N=20 SNAT-routed TCP connects to a listener inside the peer netns — both pool IPs must appear, peer source must never leak through) |
 | `scoped_migration` | starts from the legacy iptables-persistent layout (with the old `iptables-custom-rules.timer/.service` + script) and proves the first apply migrates cleanly to scoped MPIG state while a second apply preserves foreign `KUBE-*` chains |
 | `nftables` | walks iptables backend → nftables migration → idempotent re-apply → changed-ruleset re-apply → forbidden reverse migration. Asserts ownership of `mpig_*` tables, decoupled SNAT drift recovery (delete table → fire service → chain restored), `nftables.service` reload independence (SNAT chain survives because no `PartOf=`/`ReloadPropagatedFrom=` coupling), absence of `destroy table` in the rendered config, and randomized-SNAT preemption |
+| `forward_iptables`, `forward_nftables` | `iptables_forward_rules` with real IPv4 and IPv6 traffic, one scenario per backend: every field with a passing and a dropped probe, TCP and UDP, routed and inside a bridge with `br_netfilter`, host `INPUT` closed. `forward_iptables` imitates a Docker host |
 
 The default scenario snapshots the rendered scoped apply script after each transition; the nftables scenario snapshots `/etc/nftables.conf` and `nft list ruleset`; the scoped_migration scenario asserts a clean migration. Always run via the Makefile: it adds the harness config and refuses an environment that would shadow the version under test.
 
@@ -454,6 +455,8 @@ make help
 make default-vm-test
 make nftables-vm-test
 make scoped_migration-vm-test
+make forward_iptables-vm-test
+make forward_nftables-vm-test
 
 # one machine, kept between runs
 make default-vm-up default-vm-converge default-vm-verify VM_MACHINES=debian13

@@ -25,6 +25,11 @@
         mode: "0644"
         line: "{{ neg_case.name }}=applied"
   rescue:
+    # A failure anywhere else would pass for a rejection.
+    - name: "neg: check that validation failed — {{ neg_case.name }}"
+      ansible.builtin.assert:
+        that: "'| validate |' in ansible_failed_task.name"
+
     - name: "neg: record rejected — {{ neg_case.name }}"
       ansible.builtin.lineinfile:
         path: /tmp/molecule-iptables-negcases.txt
