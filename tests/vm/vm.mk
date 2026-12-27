@@ -57,7 +57,7 @@ $1-vm-%: export MOLECULE_EPHEMERAL_DIRECTORY := $(call vm_state,$1)/molecule
 
 ifneq ($(VM_CI),)
 $1-vm-up:
-	$(VM_DIR)/runner.sh $(call vm_state,$1)/ssh-config $(VM_USED)
+	bash $(VM_DIR)/runner.sh $(call vm_state,$1)/ssh-config $(VM_USED)
 $1-vm-destroy $1-vm-status:
 	@echo "The runner is the test host: nothing to do"
 else
