@@ -36,7 +36,7 @@ jobs:
           # plugins / runtime redirects). When any of these change we run
           # every ENABLE_CI scenario across all roles, not just the ones
           # whose role files changed.
-          GLOBAL_PATTERN='^(galaxy\.yml|\.github/workflows/molecule\.yml|\.ansible-lint|plugins/|meta/runtime\.yml|requirements\.yml)'
+          GLOBAL_PATTERN='^(galaxy\.yml|tests/vm/|\.github/workflows/molecule\.yml|\.ansible-lint|plugins/|meta/runtime\.yml|requirements\.yml)'
           if echo "$CHANGED_FILES" | grep -qE "$GLOBAL_PATTERN"; then
             GLOBAL_CHANGE="true"
             echo "Global change detected — will run every ENABLE_CI scenario:"
@@ -144,4 +144,10 @@ jobs:
           # Exercise Telemt's live direct-mode Fake-TLS probe in both of its
           # CI scenarios. Other roles do not consume this variable.
           MP_RUN_MTP_PING: ${{ matrix.role == 'telemt' && '1' || '0' }}
-        run: molecule -c molecule/shared/base.yml test -s "${{ matrix.scenario }}"
+        # ENABLE_VM: the scenario runs on the runner itself (tests/vm/README.md).
+        run: |
+          if [ -f molecule/ENABLE_VM ]; then
+            make -C molecule "${{ matrix.scenario }}-vm-test"
+          else
+            molecule -c molecule/shared/base.yml test -s "${{ matrix.scenario }}"
+          fi

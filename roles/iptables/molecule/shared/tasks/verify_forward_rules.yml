@@ -1,0 +1,226 @@
+---
+# iptables_forward_rules on real traffic, shared by both backends.
+# `fwd_nft` selects the backend. Applies the role itself: first with an empty
+# list (everything dropped), then with molecule_iptables_forward_rules, so the
+# same listeners prove both outcomes.
+
+# -- Topology ----------------------------------------------------------------
+
+- name: "forward rules: add IPv6 and the extra source to the veth pairs"
+  ansible.builtin.command:
+    cmd: "{{ item.ns }} ip addr replace {{ item.ip }} dev {{ item.dev }} {{ 'nodad' if ':' in item.ip else '' }}"
+  changed_when: true
+  loop:
+    - { ns: "", dev: "{{ molecule_iptables_inf_a }}", ip: "{{ molecule_iptables_host_ip6_a }}/64" }
+    - { ns: "", dev: "{{ molecule_iptables_inf_b }}", ip: "{{ molecule_iptables_host_ip6_b }}/64" }
+    - { ns: "{{ _fwd_ns_a }}", dev: peer_a, ip: "{{ molecule_iptables_peer_ip6_a }}/64" }
+    - { ns: "{{ _fwd_ns_a }}", dev: peer_a, ip: "{{ molecule_iptables_peer_alt_ip6_a }}/64" }
+    - { ns: "{{ _fwd_ns_a }}", dev: peer_a, ip: "{{ molecule_iptables_peer_alt_ip_a }}/24" }
+    - { ns: "{{ _fwd_ns_b }}", dev: peer_b, ip: "{{ molecule_iptables_peer_ip6_b }}/64" }
+  loop_control:
+    label: "{{ item.dev }} {{ item.ip }}"
+  vars: &fwd_ns
+    _fwd_ns_a: "nsenter -n/var/run/netns/{{ molecule_iptables_netns_a }}"
+    _fwd_ns_b: "nsenter -n/var/run/netns/{{ molecule_iptables_netns_b }}"
+
+- name: "forward rules: add IPv6 default routes in the peer netns"
+  ansible.builtin.command:
+    cmd: "{{ item }}"
+  changed_when: true
+  loop:
+    - "{{ _fwd_ns_a }} ip -6 route replace default via {{ molecule_iptables_host_ip6_a }}"
+    - "{{ _fwd_ns_b }} ip -6 route replace default via {{ molecule_iptables_host_ip6_b }}"
+  vars: *fwd_ns
+
+# The role leaves this sysctl to the host owner.
+- name: "forward rules: enable IPv6 routing"
+  ansible.builtin.command:
+    cmd: sysctl -w net.ipv6.conf.all.forwarding=1
+  changed_when: true
+
+# Docker jumps to DOCKER-USER from the top of FORWARD. Reproduce that layout so
+# the IPv4 probes also pass MPIG-DOCKER-USER (the role only stats the unit).
+- name: "forward rules: imitate a Docker host"
+  when: not (fwd_nft | bool)
+  block:
+    - name: "forward rules: add a stub docker.service"
+      ansible.builtin.copy:
+        content: "[Service]\nExecStart=/bin/true\n"
+        dest: /lib/systemd/system/docker.service
+        mode: "0644"
+
+    - name: "forward rules: create DOCKER-USER"
+      ansible.builtin.iptables:
+        chain: DOCKER-USER
+        chain_management: true
+
+    - name: "forward rules: jump to DOCKER-USER first"
+      ansible.builtin.iptables:
+        chain: FORWARD
+        action: insert
+        jump: DOCKER-USER
+
+- name: "forward rules: start listeners"
+  ansible.builtin.command:
+    cmd: "nsenter -n/var/run/netns/{{ item.0 }} nc {{ item.1 }} -l -k {{ item.2 }}"
+  async: 600
+  poll: 0
+  changed_when: false
+  loop: "{{ [molecule_iptables_netns_b] | product(['-4', '-6'], [molecule_iptables_fwd_port, molecule_iptables_fwd_neighbour_port]) | list }}"
+
+- name: "forward rules: start host listeners for the INPUT probe"
+  ansible.builtin.command:
+    cmd: "nc {{ item }} -l -k {{ molecule_iptables_fwd_port }}"
+  async: 600
+  poll: 0
+  changed_when: false
+  loop: ["-4", "-6"]
+
+- name: "forward rules: wait for all listeners"
+  ansible.builtin.command:
+    cmd: "{{ item.ns }} ss -Hltn sport = :{{ molecule_iptables_fwd_port }} or sport = :{{ molecule_iptables_fwd_neighbour_port }}"
+  register: _fwd_listeners
+  changed_when: false
+  until: _fwd_listeners.stdout_lines | length == item.count
+  retries: 10
+  delay: 1
+  loop:
+    - { ns: "{{ _fwd_ns_b }}", count: 4 }
+    - { ns: "", count: 2 }
+  vars: *fwd_ns
+
+# -- Empty list: new connections are dropped ---------------------------------
+
+- name: "forward rules: apply role with the default empty list"
+  ansible.builtin.include_role:
+    name: kogeler.mini_pig.iptables
+  vars: &fwd_role
+    iptables_use_nftables: "{{ fwd_nft }}"
+    iptables_inf_ext:
+      - "{{ molecule_iptables_inf_a }}"
+      - "{{ molecule_iptables_inf_b }}"
+      - "{{ molecule_iptables_bridge }}"
+    iptables_ipv4_forward_enable: true
+
+- name: "forward rules: probe with an empty list"
+  ansible.builtin.include_tasks: forward_probe.yml
+  loop:
+    - name: "v4 without a rule"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_ip_a }}"
+      dst: "{{ molecule_iptables_peer_ip_b }}"
+      port: "{{ molecule_iptables_fwd_port }}"
+      open: false
+    - name: "v6 without a rule"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_ip6_a }}"
+      dst: "{{ molecule_iptables_peer_ip6_b }}"
+      port: "{{ molecule_iptables_fwd_port }}"
+      open: false
+  loop_control:
+    loop_var: probe
+    label: "{{ probe.name }}"
+
+# -- With rules --------------------------------------------------------------
+
+- name: "forward rules: apply role with rules"
+  ansible.builtin.include_role:
+    name: kogeler.mini_pig.iptables
+  vars:
+    <<: *fwd_role
+    iptables_forward_rules: "{{ molecule_iptables_forward_rules }}"
+
+- name: "forward rules: re-apply the live ruleset"
+  ansible.builtin.command:
+    cmd: /usr/local/sbin/mini-pig-firewall-apply
+  changed_when: true
+  loop: [1, 2]
+
+- name: "forward rules: probe with rules"
+  ansible.builtin.include_tasks: forward_probe.yml
+  loop:
+    - name: "v4 allowed"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_ip_a }}"
+      dst: "{{ molecule_iptables_peer_ip_b }}"
+      port: "{{ molecule_iptables_fwd_port }}"
+      open: true
+    - name: "v6 allowed"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_ip6_a }}"
+      dst: "{{ molecule_iptables_peer_ip6_b }}"
+      port: "{{ molecule_iptables_fwd_port }}"
+      open: true
+    - name: "v4 neighbour port"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_ip_a }}"
+      dst: "{{ molecule_iptables_peer_ip_b }}"
+      port: "{{ molecule_iptables_fwd_neighbour_port }}"
+      open: false
+    - name: "v6 neighbour port"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_ip6_a }}"
+      dst: "{{ molecule_iptables_peer_ip6_b }}"
+      port: "{{ molecule_iptables_fwd_neighbour_port }}"
+      open: false
+    - name: "v4 foreign source"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_alt_ip_a }}"
+      dst: "{{ molecule_iptables_peer_ip_b }}"
+      port: "{{ molecule_iptables_fwd_port }}"
+      open: false
+    - name: "v6 foreign source"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_alt_ip6_a }}"
+      dst: "{{ molecule_iptables_peer_ip6_b }}"
+      port: "{{ molecule_iptables_fwd_port }}"
+      open: false
+    - name: "v4 host INPUT"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_ip_a }}"
+      dst: "{{ molecule_iptables_host_ip_a }}"
+      port: "{{ molecule_iptables_fwd_port }}"
+      open: false
+    - name: "v6 host INPUT"
+      netns: "{{ molecule_iptables_netns_a }}"
+      src: "{{ molecule_iptables_peer_ip6_a }}"
+      dst: "{{ molecule_iptables_host_ip6_a }}"
+      port: "{{ molecule_iptables_fwd_port }}"
+      open: false
+  loop_control:
+    loop_var: probe
+    label: "{{ probe.name }}"
+
+# -- Rule order in the live kernel -------------------------------------------
+
+- name: "forward rules: read live IPv4 and IPv6 forward chains"
+  ansible.builtin.command:
+    cmd: "{{ item }}"
+  register: _fwd_live
+  changed_when: false
+  loop: "{{ _fwd_cmds_nft if fwd_nft | bool else _fwd_cmds_ipt }}"
+  vars:
+    _fwd_cmds_nft:
+      - nft list chain ip mpig_filter forward
+      - nft list chain ip6 mpig_filter forward
+    _fwd_cmds_ipt:
+      - iptables -S MPIG-FORWARD
+      - ip6tables -S MPIG-FORWARD
+
+# invalid drop, then every accept, then the per-interface drops.
+- name: "forward rules: assert order and rule count per family"
+  ansible.builtin.assert:
+    that:
+      - _kinds == ['accept', 'drop'] + ['accept'] * 3 + ['drop'] * 3
+      - ('br-ext' in _lines[2:5] | join(' ')) == (item.0 == 1)
+      - ('dummy-out' in _lines | join(' ')) == (item.0 == 0)
+    fail_msg: "Unexpected forward chain: {{ _lines }}"
+  loop: "{{ [0, 1] | zip(_fwd_live.results | map(attribute='stdout_lines')) | list }}"
+  loop_control:
+    label: "{{ ['ipv4', 'ipv6'][item.0] }}"
+  vars:
+    _lines: "{{ item.1 | map('trim') | select('search', '(accept|drop|ACCEPT|DROP)$') | list }}"
+    _kinds: "{{ _lines | map('regex_search', '\\w+$') | map('lower') | list }}"
+
+- name: "forward rules: live bridge probe"
+  ansible.builtin.include_tasks: verify_forward_bridge.yml

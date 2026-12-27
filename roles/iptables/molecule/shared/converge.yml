@@ -10,6 +10,11 @@
   vars_files:
     - vars/common.yml
   tasks:
+    # The role must remove the old persistence package.
+    - name: Install iptables-persistent
+      ansible.builtin.apt:
+        name: iptables-persistent
+
     - name: Record host's default IPv4 interface for verify
       ansible.builtin.copy:
         content: "{{ ansible_facts['default_ipv4']['interface'] }}\n"
@@ -17,7 +22,7 @@
         mode: "0644"
 
     # NOTE: foreign KUBE-* state is added AFTER Stage 1 (see below). The
-    # container ships with iptables-persistent baked in, which triggers the
+    # host starts with iptables-persistent installed, which triggers the
     # role's one-shot atomic legacy wipe on the first apply — by design that
     # wipe tears down everything in `filter`/`nat`/`ip6 filter`, foreign or
     # not, since the role doesn't have a reliable way to tell role-owned
@@ -158,6 +163,12 @@
             src_port: "{{ molecule_iptables_snat_dst_sport }}"
             dst_address: "{{ molecule_iptables_snat_dst_addr }}"
           - to_source: "{{ molecule_iptables_snat_no_proto_src }}"
+            dst_address: "{{ molecule_iptables_snat_no_proto_addr }}"
+          # src_port and dst_port together.
+          - to_source: "{{ molecule_iptables_snat_both_ports_src }}"
+            protocol: tcp
+            src_port: "{{ molecule_iptables_snat_both_ports_sport }}"
+            dst_port: "{{ molecule_iptables_snat_both_ports_dport }}"
             dst_address: "{{ molecule_iptables_snat_no_proto_addr }}"
         # Randomized SNAT pool — exercises tasks/randomized_snat.yml:
         # native nft chain in `table ip mpig_randomized_snat` at
@@ -472,6 +483,24 @@
         - name: "struct-snat-no-protocol"
           nft: false
           snat: [{to_source: "203.0.113.10", dst_port: 443}]
+        - name: "ipt-fwdr-dash-range"
+          nft: false
+          fwd_rules: [{input_inf: ext0, protocol: tcp, dst_port: "{{ molecule_iptables_range_spec_nft }}"}]
+        - name: "ipt-fwdr-star-iface"
+          nft: false
+          fwd_rules: [{output_inf: "ext*"}]
+        - name: "ipt-fwdr-braces"
+          nft: false
+          fwd_rules: [{input_inf: ext0, family: ipv4, dst_v4: "{{ molecule_iptables_multi_src_v4_nft }}"}]
       loop_control:
         loop_var: neg_case
         label: "{{ neg_case.name }}"
+
+    - name: Run invalid iptables_forward_rules cases (each must be rejected)
+      ansible.builtin.include_tasks: tasks/negative_case.yml
+      vars:
+        neg_case: "{{ {'name': fwd_case.name, 'nft': false, 'fwd_rules': [fwd_case.rule]} }}"
+      loop: "{{ molecule_iptables_forward_rules_invalid }}"
+      loop_control:
+        loop_var: fwd_case
+        label: "{{ fwd_case.name }}"

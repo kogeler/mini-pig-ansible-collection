@@ -93,11 +93,12 @@
           -A FORWARD -i {{ molecule_iptables_inf_b }} -m state --state NEW -j DROP
           COMMIT
 
-    - name: Enable and start old netfilter-persistent service
+    # Restarted: the package started it before the rules above existed.
+    - name: Load the legacy rules through netfilter-persistent
       ansible.builtin.systemd:
         name: netfilter-persistent.service
         enabled: true
-        state: started
+        state: restarted
         daemon_reload: true
 
     - name: Capture legacy iptables-save before migration

@@ -1,9 +1,8 @@
 ---
-# nftables scenario: podman, Debian 12 (bookworm, nft 1.0.6 — the
-# supported-OS baseline; rejects `destroy table`, which is exactly what
-# this scenario needs to exercise).
+# nftables scenario: native nft backend. nft 1.0.6 on Debian 12 rejects
+# `destroy table`, so that platform must stay.
 #
-# Shared config (deps, verifier, host_vars defaults, callbacks_enabled)
+# Shared config (platforms, deps, verifier, host_vars defaults, callbacks_enabled)
 # lives in `../shared/base.yml` — injected via
 # `molecule -c molecule/shared/base.yml`. Scenario-local converge/verify
 # files cover the nft-specific behaviour (fresh apply in nft mode,
@@ -17,27 +16,6 @@
 # legitimately re-renders rules and re-tears-down legacy state.
 # Idempotence of the steady-state nftables apply is asserted inside
 # converge.yml itself via a re-include + `_check_mode` register.
-driver:
-  name: podman
-platforms:
-  - name: molecule-iptables
-    image: "docker.io/library/debian:bookworm"
-    pre_build_image: false
-    systemd: always
-    network: "${MP_NETWORK:-slirp4netns}"
-    # Same capability set as the default scenario:
-    # SYS_ADMIN — `ip netns add`, `nsenter -n`
-    # NET_ADMIN — install firewall rules, manipulate links/addresses
-    # NET_RAW   — `ping` (SOCK_RAW) used by the external-ping probe
-    security_opts:
-      - "unmask=/proc/*"
-    capabilities:
-      - SYS_ADMIN
-      - NET_ADMIN
-      - NET_RAW
-    command: ""
-    override_command: false
-
 ansible:
   playbooks:
     prepare: ../shared/prepare.yml

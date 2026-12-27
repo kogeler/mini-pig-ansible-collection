@@ -256,6 +256,11 @@
           - "'-A MPIG-POSTROUTING -d ' ~ molecule_iptables_snat_no_proto_addr
               ~ ' -j SNAT --to-source ' ~ molecule_iptables_snat_no_proto_src
               in _snapshots['list']"
+          # Both ports in one rule.
+          - "' --sport ' ~ molecule_iptables_snat_both_ports_sport
+              ~ ' --dport ' ~ molecule_iptables_snat_both_ports_dport
+              ~ ' -j SNAT --to-source ' ~ molecule_iptables_snat_both_ports_src
+              in _snapshots['list']"
 
     # Count of SNAT lines must match the rule count exactly — protects
     # against accidental fan-out, duplicate, or extra entries on re-apply.
@@ -264,7 +269,7 @@
         that:
           - (_snapshots['list'].split('\n')
               | select('search', '-A MPIG-POSTROUTING .* -j SNAT --to-source ')
-              | list | length) == 4
+              | list | length) == 5
         fail_msg: |
           unexpected SNAT line count in list snapshot. Lines:
           {{ _snapshots['list'].split('\n')
@@ -543,7 +548,7 @@
     # actually filter traffic on both interfaces.
 
     # Launch listeners with async/poll=0 — fire-and-forget on the target
-    # without a shell/nohup dance. The container is destroyed at the end
+    # without a shell/nohup dance. The VM is destroyed at the end
     # of the scenario, which cleans up the processes; no kill step needed.
     #
     # No native module exists to spin up an ad-hoc TCP listener for
@@ -811,8 +816,6 @@
       failed_when: _probe_dnat.rc != 0
 
     # -- iptables_external_ping_enable: ICMP echo must be allowed ----------
-    # `ping` uses raw ICMP sockets, which need CAP_NET_RAW in the
-    # container (added in molecule.yml only because this probe needs it).
 
     - name: Ping container from extns_a (echo-request must be ACCEPTed)
       ansible.builtin.command:
@@ -870,9 +873,9 @@
     - name: Assert every invalid config was rejected by validation
       ansible.builtin.assert:
         that:
-          - _negcases | length == 7
+          - _negcases | length == 10 + (molecule_iptables_forward_rules_invalid | length)
           - _negcases | select('search', '=applied') | list | length == 0
-          - _negcases | select('search', '=rejected') | list | length == 7
+          - _negcases | select('search', '=rejected') | list | length == 10 + (molecule_iptables_forward_rules_invalid | length)
         fail_msg: |
           One or more invalid configs were NOT rejected by tasks/validate.yml.
           Outcomes (want all `=rejected`):
@@ -914,3 +917,9 @@
           but leave the apply script in place. Got:
             timer exists: {{ _off_path_timer_stat.stat.exists }}
             apply exists: {{ _off_path_apply_stat.stat.exists }}
+
+    # Last: these re-apply the role with their own rules.
+    - name: Verify iptables_forward_rules on real traffic
+      ansible.builtin.include_tasks: tasks/verify_forward_rules.yml
+      vars:
+        fwd_nft: false

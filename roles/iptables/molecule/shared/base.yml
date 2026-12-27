@@ -1,9 +1,9 @@
 ---
 # Role-scoped molecule base config for the iptables role.
 #
-# Loaded explicitly via `molecule --base-config molecule/shared/base.yml`
-# (the Makefile injects the flag for every scenario). Each scenario's
-# `molecule.yml` deep-merges on top of this — anything common across
+# Merged on top of the VM harness config (tests/vm/base.yml), which owns the
+# driver, the platforms and the connection; the Makefile passes both. Each
+# scenario's `molecule.yml` deep-merges on top of this — anything common across
 # scenarios lives here, anything scenario-specific stays in the
 # scenario file.
 
@@ -17,10 +17,6 @@ provisioner:
   name: ansible
   options:
     D: true
-  inventory:
-    host_vars:
-      molecule-iptables:
-        mp_driver: podman
 
 ansible:
   cfg:

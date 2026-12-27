@@ -1,0 +1,35 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby :
+#
+# Test VMs, one per platform of base.yml. Driven by vm.mk, which sets VM_PREFIX.
+# What is not set here is vagrant-libvirt's default.
+
+require "yaml"
+
+platforms = YAML.load_file(File.join(__dir__, "base.yml")).fetch("platforms")
+
+Vagrant.configure("2") do |config|
+  config.vm.box_check_update = false
+  # The default /vagrant share needs NFS or rsync and sudo on the host.
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+  # The boxes' well-known key stays: the VMs are throw-away and only this host
+  # reaches them. Replacing it fails now and then with "machine is locked".
+  config.ssh.insert_key = false
+
+  platforms.each do |platform|
+    config.vm.define platform["name"] do |machine|
+      machine.vm.box = platform["box"]
+      machine.vm.box_version = platform["box_version"]
+      machine.vm.hostname = platform["name"]
+    end
+  end
+
+  config.vm.provider :libvirt do |libvirt|
+    libvirt.memory = Integer(ENV.fetch("VM_MEM_MB", "1024"))
+    libvirt.cpus   = Integer(ENV.fetch("VM_CPUS", "2"))
+    libvirt.default_prefix = ENV.fetch("VM_PREFIX")
+    # Keep the default video device: without it Debian 13 hangs in early boot.
+    # Throw-away VMs: guest fsyncs are not waited for, images stay sparse.
+    libvirt.disk_driver cache: "unsafe", discard: "unmap", detect_zeroes: "unmap"
+  end
+end
