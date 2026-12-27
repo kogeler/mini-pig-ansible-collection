@@ -1,0 +1,18 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: molecule-spare
+Suite: stable
+Codename: stable
+Architectures: amd64
+Components: main
+Date: Sat, 01 Jun 2024 00:00:00 UTC
+SHA256:
+ 611f17713320119d085977f6f3eb55157188b53c9a76c5c38dd5e9bfdffb59b3 340 main/binary-amd64/Packages
+-----BEGIN PGP SIGNATURE-----
+
+iIwEARYKADQWIQQLXpw/hOW9dBOp+x0DNOHklP/i9QUCazFeSxYcc3BhcmVAZXhh
+bXBsZS5pbnZhbGlkAAoJEAM04eSU/+L1yGgA/0o2dmzbLjfLmkwHilQjXgsOWVNX
+qfis8KPuONmzoaY2AQCO/uxlqOFVrbnfPQZZFsEwP6JlXTwFEpldSHSgEiwUDA==
+=8JWI
+-----END PGP SIGNATURE-----

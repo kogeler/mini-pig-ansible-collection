@@ -1,0 +1,25 @@
+---
+# The role must fail on `broken`, name its address and take it off the host.
+- name: "Broken: {{ broken.name }}"
+  block:
+    - name: "Broken: apply - {{ broken.name }}"
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        init_apt_repositories_extra: ["{{ broken }}"]
+
+    - name: "Broken: accepted - {{ broken.name }}"
+      ansible.builtin.fail:
+        msg: "the role accepted {{ broken }}"
+  rescue:
+    - name: "Broken: check the failure - {{ broken.name }}"
+      ansible.builtin.assert:
+        that:
+          - "'| check |' in ansible_failed_task.name"
+          - broken.uris[0] in ansible_failed_result | string
+        fail_msg: "{{ ansible_failed_task.name }}: {{ ansible_failed_result }}"
+
+- name: "Broken: check that APT works - {{ broken.name }}"
+  ansible.builtin.include_tasks: apt_is_clean.yml
+  vars:
+    absent_names: ["{{ broken.name }}"]

@@ -1,18 +1,21 @@
-MOLECULE ?= molecule
-
-THIS_DIR := $(dir $(abspath $(firstword $(MAKEFILE_LIST))))
-ROLE_DIR := $(abspath $(THIS_DIR)..)
-BASE_CONFIG := molecule/shared/base.yml
+## Molecule targets for the init role, on virtual machines (tests/vm/).
+##
+##   <scenario>-vm-<action>
+##
+## Scenarios: default (repositories, reboot, users), kernel_cleanup
+## Actions:   test up prepare converge idempotence verify side-effect status
+##            destroy; `vm-destroy` for all
+##
+##   make default-vm-test
+##   make kernel_cleanup-vm-test VM_MACHINES=ubuntu2604
+##   make default-vm-up default-vm-prepare default-vm-converge default-vm-verify
 
 .DEFAULT_GOAL := help
 
 .PHONY: help
 help:
-	@echo "Molecule wrapper targets for the init role."
-	@echo ""
-	@echo "  default-podman-<action>  default scenario, podman"
-	@echo ""
-	@echo "Actions: test create converge verify idempotence destroy login reset prepare check"
+	@sed -n 's/^## \{0,1\}//p' $(firstword $(MAKEFILE_LIST))
 
-default-podman-%:
-	cd $(ROLE_DIR) && $(MOLECULE) -c $(BASE_CONFIG) $* -s default
+VM_MACHINES ?= debian13 ubuntu2604
+
+include ../../../tests/vm/vm.mk

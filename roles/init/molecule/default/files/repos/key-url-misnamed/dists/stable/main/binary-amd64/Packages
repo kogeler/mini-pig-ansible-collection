@@ -1,0 +1,11 @@
+Package: molecule-key-url-misnamed
+Version: 1.0
+Architecture: all
+Maintainer: Molecule <root@localhost>
+Filename: pool/stable/molecule-key-url-misnamed_1.0_all.deb
+Size: 534
+MD5sum: 303b520f704df3edd3c8eed1de1b220e
+SHA1: 0c31cf03aa6f611c72ac06341e34e7fd09fe6015
+SHA256: 39a005bc0cde29ca83e7ebfbc566cbb799d127aae4fe97df279e74e52ec252cd
+Description: test package
+

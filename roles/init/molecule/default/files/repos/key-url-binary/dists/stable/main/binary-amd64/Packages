@@ -1,0 +1,11 @@
+Package: molecule-key-url-binary
+Version: 1.0
+Architecture: all
+Maintainer: Molecule <root@localhost>
+Filename: pool/stable/molecule-key-url-binary_1.0_all.deb
+Size: 532
+MD5sum: 35eb001357c032f2958a37622b437953
+SHA1: bafee53da4feec891baf6cb4bcefebcd3033ba83
+SHA256: 28a53e463accedac9b44f721627f0447ec212eb21d4ee082dc6f185e1393b153
+Description: test package
+

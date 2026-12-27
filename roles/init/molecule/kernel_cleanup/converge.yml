@@ -1,0 +1,13 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+  tasks:
+    # No reboot: it would empty the small /boot.
+    - name: Apply the apt area of init
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        init_flow_control_apt: true
+        init_apt_upgrade: true
+        init_packages_extra: "{{ molecule_init_kernels_requested }}"

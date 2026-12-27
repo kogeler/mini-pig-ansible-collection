@@ -1,0 +1,335 @@
+---
+# -- Repositories ----------------------------------------------------------------
+
+- name: Repositories
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - ../shared/vars/common.yml
+    - vars/invalid_repositories.yml
+  vars:
+    init_flow_control_apt: true
+    _no_key:
+      name: spare
+      uris: ["{{ molecule_init_repos_url }}/spare"]
+      suites: ["stable"]
+      components: ["main"]
+    _spare: "{{ _no_key | combine({'key_url': molecule_init_repos_url ~ '/keys/spare.asc'}) }}"
+    _foreign_key: "{{ molecule_init_repos_url }}/keys/key-url.asc"
+  tasks:
+    - name: Refuse invalid descriptions
+      ansible.builtin.include_tasks: tasks/invalid_repositories.yml
+      loop: "{{ molecule_init_invalid_repositories }}"
+      loop_control:
+        loop_var: invalid
+        label: "{{ invalid.case }}"
+
+    # The main run added these repositories; here they are not listed any more.
+    - name: Read the APT files before a refused run
+      ansible.builtin.find:
+        paths: [/etc/apt, /usr/share/keyrings]
+        file_type: any
+        recurse: true
+      register: _before
+
+    - name: Apply the whole role with an invalid description
+      block:
+        - name: Apply the role
+          ansible.builtin.include_role:
+            name: kogeler.mini_pig.init
+          vars:
+            init_apt_repositories_extra: ["{{ _spare | combine({'trusted': true}) }}"]
+
+        - name: Fail if the role accepted it
+          ansible.builtin.fail:
+            msg: the role accepted an invalid description
+      rescue:
+        - name: Check that validation refused it
+          ansible.builtin.assert:
+            that:
+              - "'| validate |' in ansible_failed_task.name"
+
+    - name: Read the APT files after it
+      ansible.builtin.find:
+        paths: [/etc/apt, /usr/share/keyrings]
+        file_type: any
+        recurse: true
+      register: _after
+
+    - name: Assert nothing changed
+      ansible.builtin.assert:
+        that:
+          - _files_before == _files_after
+          - _files_before | length > 0
+      vars:
+        _files_before: "{{ dict(_before.files | map(attribute='path') | zip(_before.files | map(attribute='mtime'))) }}"
+        _files_after: "{{ dict(_after.files | map(attribute='path') | zip(_after.files | map(attribute='mtime'))) }}"
+
+    - name: New repository with a foreign key
+      ansible.builtin.include_tasks: tasks/broken_repository.yml
+      vars:
+        broken: "{{ _spare | combine({'key_url': _foreign_key}) }}"
+
+    - name: New repository that does not answer
+      ansible.builtin.include_tasks: tasks/broken_repository.yml
+      vars:
+        broken: "{{ _spare | combine({'name': 'unreachable', 'uris': ['http://127.0.0.1:1/spare']}) }}"
+
+    - name: New repository without the suite
+      ansible.builtin.include_tasks: tasks/broken_repository.yml
+      vars:
+        broken: "{{ _spare | combine({'name': 'no-suite', 'suites': ['testing']}) }}"
+
+    # The second one stops the role before it gets to the check of the first.
+    - name: Foreign key next to a key that does not download
+      block:
+        - name: Apply the role
+          ansible.builtin.include_role:
+            name: kogeler.mini_pig.init
+          vars:
+            init_apt_repositories_extra:
+              - "{{ _spare | combine({'key_url': _foreign_key}) }}"
+              - "{{ _spare | combine({'name': 'no-key', 'key_url': molecule_init_repos_url ~ '/keys/gone.asc'}) }}"
+
+        - name: Fail if the role accepted them
+          ansible.builtin.fail:
+            msg: the role accepted a broken repository
+      rescue:
+        - name: Check that APT works
+          ansible.builtin.include_tasks: tasks/apt_is_clean.yml
+          vars:
+            absent_names: [spare, no-key]
+
+    - name: Correct the key and install from the repository
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        init_apt_repositories_extra: ["{{ _spare }}"]
+        init_packages_extra: [molecule-spare]
+
+    # APT has the index already: by itself it only warns and keeps the old one.
+    - name: Working repository gets a foreign key
+      ansible.builtin.include_tasks: tasks/broken_repository.yml
+      vars:
+        broken: "{{ _spare | combine({'key_url': _foreign_key}) }}"
+
+    - name: Add the repository again, now with a binary key
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        init_apt_repositories_extra:
+          - "{{ _no_key | combine({'key_src': playbook_dir ~ '/files/repos/keys/spare.gpg'}) }}"
+
+    - name: Read the keys of the repository
+      ansible.builtin.find:
+        paths: /etc/apt/keyrings
+        patterns: "spare.*"
+      register: _spare_keys
+
+    - name: Assert the text key is gone
+      ansible.builtin.assert:
+        that:
+          - _spare_keys.files | map(attribute='path') | list == ['/etc/apt/keyrings/spare.gpg']
+
+    - name: Check that the repository works
+      ansible.builtin.include_tasks: tasks/apt_is_clean.yml
+      vars:
+        absent_names: []
+
+    - name: Create an old-format file with a name the role would not give
+      ansible.builtin.copy:
+        dest: "{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # {{ item }}
+      loop:
+        - /etc/apt/sources.list.d/Old_Repo.list
+        - /etc/apt/trusted.gpg.d/Old_Repo.asc
+
+    - name: Remove repositories
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        init_apt_repositories_extra:
+          - {name: spare, state: absent}
+          - {name: unreachable, state: absent}
+          - {name: no-suite, state: absent}
+          - {name: Old_Repo, state: absent}
+
+    - name: Check that APT works without them
+      ansible.builtin.include_tasks: tasks/apt_is_clean.yml
+      vars:
+        absent_names: [spare, unreachable, no-suite, Old_Repo]
+
+    - name: Read the keys
+      ansible.builtin.find:
+        paths: [/etc/apt/keyrings, /etc/apt/trusted.gpg.d]
+        patterns: ["spare.*", "unreachable.*", "no-suite.*", "Old_Repo.*"]
+      register: _keys
+
+    - name: Assert their keys are gone too
+      ansible.builtin.assert:
+        that:
+          - _keys.matched == 0
+
+    - name: Describe a repository the role removes by default
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        init_apt_repositories_extra: ["{{ _spare | combine({'name': 'xanmod'}) }}"]
+
+    - name: Read where the package comes from
+      ansible.builtin.command:
+        argv: [apt-cache, policy, molecule-spare]
+      register: _policy
+      changed_when: false
+
+    - name: Assert the user's entry replaced the one of the role
+      ansible.builtin.assert:
+        that:
+          - molecule_init_repos_url ~ '/spare' in _policy.stdout
+
+    - name: Apply the role without the entry
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+
+    - name: Check that the role removed it again
+      ansible.builtin.include_tasks: tasks/apt_is_clean.yml
+      vars:
+        absent_names: [xanmod]
+
+# -- Reboot ----------------------------------------------------------------------
+
+# Debian gets a copy of the running DKC kernel under the name of a later build.
+# grub.cfg does not know it, so the host boots the present one again.
+- name: A new build of the running kernel version
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - ../shared/vars/common.yml
+  vars:
+    init_flow_control_apt: true
+    init_apt_reboot_if_required: true
+    _next_build: "{{ ansible_facts['kernel'] | regex_replace('\\.r[0-9]+\\.', '.r99.') }}"
+  tasks:
+    - name: Read the boot ID
+      ansible.builtin.slurp:
+        src: /proc/sys/kernel/random/boot_id
+      register: _boot_id_before
+
+    - name: Debian - add the new build
+      ansible.builtin.copy:
+        src: "/boot/vmlinuz-{{ ansible_facts['kernel'] }}"
+        dest: "/boot/vmlinuz-{{ _next_build }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0600"
+      when: ansible_facts['distribution'] == 'Debian'
+
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+
+- name: Check the reboot
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Read the boot ID
+      ansible.builtin.slurp:
+        src: /proc/sys/kernel/random/boot_id
+      register: _boot_id_after
+
+    - name: Assert only the host with the new build rebooted
+      ansible.builtin.assert:
+        that:
+          - (_boot_id_after.content != _boot_id_before.content) == (ansible_facts['distribution'] == 'Debian')
+
+    - name: Debian - remove the new build
+      ansible.builtin.file:
+        path: "/boot/vmlinuz-{{ ansible_facts['kernel'] | regex_replace('\\.r[0-9]+\\.', '.r99.') }}"
+        state: absent
+      when: ansible_facts['distribution'] == 'Debian'
+
+# -- Sudo of the login user --------------------------------------------------------
+
+- name: Sudo of the login user
+  hosts: all
+  gather_facts: true
+  vars:
+    init_flow_control_users: true
+    _cloud_init_file: /etc/sudoers.d/90-cloud-init-users
+    _own_file: /etc/sudoers.d/molecule
+  tasks:
+    - name: Give the login user sudo through a file of its own
+      ansible.builtin.copy:
+        dest: "{{ _own_file }}"
+        owner: root
+        group: root
+        mode: "0440"
+        content: |
+          {{ ansible_user }} ALL=(ALL) NOPASSWD:ALL
+        validate: "visudo -cf %s"
+
+    - name: Write the cloud-init file for another user
+      ansible.builtin.copy:
+        dest: "{{ _cloud_init_file }}"
+        owner: root
+        group: root
+        mode: "0440"
+        content: |
+          # User rules for {{ ansible_user }}2
+          {{ ansible_user }}2 ALL=(ALL) NOPASSWD:ALL
+        validate: "visudo -cf %s"
+
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+
+    - name: Read the cloud-init file
+      ansible.builtin.stat:
+        path: "{{ _cloud_init_file }}"
+      register: _other_user
+
+    - name: Assert the role removed it
+      ansible.builtin.assert:
+        that:
+          - not _other_user.stat.exists
+
+    - name: Give the login user sudo only through the cloud-init file
+      ansible.builtin.copy:
+        dest: "{{ _cloud_init_file }}"
+        owner: root
+        group: root
+        mode: "0440"
+        content: |
+          {{ ansible_user }} ALL=(ALL) NOPASSWD:ALL
+        validate: "visudo -cf %s"
+
+    - name: Remove its own file
+      ansible.builtin.file:
+        path: "{{ _own_file }}"
+        state: absent
+
+    # sudo on Debian takes the groups from the SSH session: without a new
+    # connection the next task has no rights.
+    - name: Let the role add the login user to the sudo group
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        init_users:
+          - name: "{{ ansible_user }}"
+            groups: ["sudo"]
+            password: "*"
+
+    - name: Read the cloud-init file as root
+      ansible.builtin.stat:
+        path: "{{ _cloud_init_file }}"
+      register: _in_group
+
+    - name: Assert the role removed it
+      ansible.builtin.assert:
+        that:
+          - not _in_group.stat.exists

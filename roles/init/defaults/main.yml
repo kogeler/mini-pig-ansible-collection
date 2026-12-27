@@ -53,11 +53,14 @@ init_apt_kernel_versions_keep: 2
 # (BIOS hosts only; UEFI and hosts without grub-pc are skipped).
 init_grub_install_devices: []
 
-init_apt_xanmod_kernel_enable: false
-init_apt_xanmod_kernel: "linux-xanmod-lts-x64v3"
-init_apt_xanmod_kernel_apt_gpg_url: "https://dl.xanmod.org/archive.key"
-
-init_apt_google_cloud_sdk_enable: false
+# APT repositories to add or, with `state: absent`, to remove. Every one needs a
+# key: key_url, key_text, key_src or key_path. All fields are in README.md.
+init_apt_repositories_extra: []
+#  - name: "example"
+#    uris: ["https://repo.example.com/debian"]
+#    suites: ["stable"]
+#    components: ["main"]
+#    key_url: "https://repo.example.com/key.asc"
 
 init_cmdline_linux: ""
 

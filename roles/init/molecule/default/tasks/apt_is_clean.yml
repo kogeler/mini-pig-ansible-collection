@@ -1,0 +1,26 @@
+---
+# No repository file of `absent_names`, and APT neither fails nor warns.
+- name: Read the repository files
+  ansible.builtin.find:
+    paths: /etc/apt/sources.list.d
+    file_type: any
+  register: _apt_files
+
+- name: Assert the repositories are gone
+  ansible.builtin.assert:
+    that:
+      - _apt_files.files | map(attribute='path') | map('basename') | map('splitext') | map('first') | intersect(absent_names) == []
+
+- name: Update the APT cache
+  ansible.builtin.command:
+    argv: [apt-get, update]
+  register: _apt_update
+  changed_when: false
+
+- name: Assert APT has no errors and no warnings
+  ansible.builtin.assert:
+    that:
+      - _output is not search('(?m)^(E|W|Err)[:\s]')
+    fail_msg: "{{ _output }}"
+  vars:
+    _output: "{{ _apt_update.stdout ~ '\n' ~ _apt_update.stderr }}"

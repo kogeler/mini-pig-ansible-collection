@@ -1,0 +1,183 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - ../shared/vars/common.yml
+    - ../../vars/main.yml
+  tasks:
+    # -- Reboot ------------------------------------------------------------------
+
+    - name: Read the saved and the current boot ID
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      register: _boot_ids
+      loop:
+        - "{{ molecule_init_state_dir }}/boot_id"
+        - /proc/sys/kernel/random/boot_id
+
+    - name: Assert the host rebooted into the expected kernel
+      ansible.builtin.assert:
+        that:
+          - _boot_ids.results[0].content != _boot_ids.results[1].content
+          - ansible_facts['kernel'] is search(molecule_init_host_kernel)
+        fail_msg: "Running {{ ansible_facts['kernel'] }}, boot IDs {{ _boot_ids.results | map(attribute='content') }}"
+
+    # -- Repositories ------------------------------------------------------------
+
+    - name: Read the repository files and the keys
+      ansible.builtin.find:
+        paths:
+          - /etc/apt/sources.list.d
+          - /etc/apt/keyrings
+          - /etc/apt/trusted.gpg.d
+        file_type: any
+      register: _apt_files
+
+    # Of the old files and of the ones in the image nothing else may be left.
+    - name: Assert exactly the expected repositories and keys exist
+      ansible.builtin.assert:
+        that:
+          - _sources == _expected_sources
+          - _keys == _expected_keys
+          - _old_keys == []
+        fail_msg: "Repositories: {{ _sources }}, keys: {{ _keys }}, old keys: {{ _old_keys }}"
+      vars:
+        _paths: "{{ _apt_files.files | map(attribute='path') | sort }}"
+        _sources: "{{ _paths | select('match', '/etc/apt/sources.list.d/') | map('basename') }}"
+        _expected_sources: >-
+          {{ ((molecule_init_repositories + molecule_init_host_repositories) | map(attribute='name')
+              | map('regex_replace', '$', '.sources') | list
+              + (['ubuntu.sources'] if ansible_facts['distribution'] == 'Ubuntu' else [])) | sort }}
+        _keys: "{{ _paths | select('match', '/etc/apt/keyrings/') | map('basename') }}"
+        _expected_keys: >-
+          {{ (['key-url.asc', 'key-url-binary.gpg', 'key-url-misnamed.asc', 'key-text.asc', 'key-src.asc']
+              + (molecule_init_host_repositories | map(attribute='name') | map('regex_replace', '$', '.gpg') | list)) | sort }}
+        _old_keys: >-
+          {{ _paths | select('match', '/etc/apt/trusted.gpg.d/')
+             | reject('match', '/etc/apt/trusted.gpg.d/(debian-archive|ubuntu-keyring)-') }}
+
+    - name: Read the repository files of the role
+      ansible.builtin.slurp:
+        src: "/etc/apt/sources.list.d/{{ item.name }}.sources"
+      register: _sources_content
+      loop: "{{ molecule_init_repositories + molecule_init_host_repositories }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Assert each refers to its key by path
+      ansible.builtin.assert:
+        that:
+          - _signed_by | length == 1
+          - _signed_by[0] in _apt_files.files | map(attribute='path') or _signed_by[0] == molecule_init_key_path
+          - (_signed_by[0] | basename | splitext | first) == item.item.name
+        fail_msg: "{{ item.content | b64decode }}"
+      vars:
+        _signed_by: "{{ item.content | b64decode | regex_findall('(?m)^Signed-By: (.+)$') }}"
+      loop: "{{ _sources_content.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Check that APT works
+      ansible.builtin.include_tasks: tasks/apt_is_clean.yml
+      vars:
+        absent_names: "{{ molecule_init_old_repositories | map(attribute='name') }}"
+
+    - name: Download a source package
+      ansible.builtin.command:
+        argv: [apt-get, source, --download-only, molecule-key-src]
+        chdir: "{{ molecule_init_state_dir }}"
+        creates: "{{ molecule_init_state_dir }}/molecule-key-src_1.0.dsc"
+
+    # -- Base repositories -------------------------------------------------------
+
+    - name: Read the active package sources
+      ansible.builtin.command:
+        argv: [apt-cache, policy]
+      register: _apt_policy
+      changed_when: false
+
+    - name: Debian - assert all suites are active
+      ansible.builtin.assert:
+        that:
+          - "'n=trixie,' in _apt_policy.stdout"
+          - "'n=trixie-security' in _apt_policy.stdout"
+          - "'n=trixie-updates' in _apt_policy.stdout"
+          - "'n=trixie-backports' in _apt_policy.stdout"
+          - "'c=non-free-firmware' in _apt_policy.stdout"
+      when: ansible_facts['distribution'] == 'Debian'
+
+    - name: Ubuntu - compare the base files with the saved ones
+      ansible.builtin.command:
+        argv: [cmp, "{{ item }}", "{{ molecule_init_state_dir }}/{{ item | basename }}"]
+      changed_when: false
+      loop:
+        - /etc/apt/sources.list
+        - /etc/apt/sources.list.d/ubuntu.sources
+      when: ansible_facts['distribution'] == 'Ubuntu'
+
+    # -- Packages ----------------------------------------------------------------
+
+    - name: Read installed packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: Assert the package sets are applied
+      ansible.builtin.assert:
+        that:
+          - _missing == []
+          - _init_packages_remove | intersect(ansible_facts.packages.keys()) == []
+        fail_msg: "Missing: {{ _missing }}"
+      vars:
+        _missing: >-
+          {{ (_init_packages + molecule_init_repositories_packages + molecule_init_host_packages)
+             | difference(ansible_facts.packages.keys()) }}
+
+    - name: Read the effective unattended-upgrades setting
+      ansible.builtin.command:
+        argv: [apt-config, dump, "APT::Periodic::Unattended-Upgrade"]
+      register: _unattended_upgrade
+      changed_when: false
+
+    - name: Assert unattended upgrades are off
+      ansible.builtin.assert:
+        that:
+          - "'Unattended-Upgrade \"0\"' in _unattended_upgrade.stdout"
+
+    # -- Users -------------------------------------------------------------------
+
+    - name: Log in as the created user and become root
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -i
+          - "{{ molecule_init_user_key }}"
+          - -oBatchMode=yes
+          - -oStrictHostKeyChecking=no
+          - -oUserKnownHostsFile=/dev/null
+          - "{{ molecule_init_user }}@127.0.0.1"
+          - sudo -n id -u
+      register: _login
+      changed_when: false
+
+    - name: Read the password database
+      ansible.builtin.getent:
+        database: shadow
+        key: root
+
+    - name: Read the files of the users area
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _users_files
+      loop:
+        - /root/.ssh/authorized_keys
+        - /etc/sudoers.d/90-cloud-init-users
+
+    # The login user has sudo only through the cloud-init file, so it has to stay.
+    - name: Assert the state of the users
+      ansible.builtin.assert:
+        that:
+          - _login.stdout == '0'
+          - ansible_facts['getent_shadow']['root'][0] == '!'
+          - not _users_files.results[0].stat.exists
+          - _users_files.results[1].stat.exists

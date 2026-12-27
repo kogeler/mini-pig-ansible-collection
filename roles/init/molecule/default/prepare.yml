@@ -1,0 +1,259 @@
+---
+# Nothing here updates the APT cache: the role has to cope with a fresh image.
+- name: Prepare
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - ../shared/vars/common.yml
+  tasks:
+    - name: Create the state directory
+      ansible.builtin.file:
+        path: "{{ molecule_init_state_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    # -- Test repositories -------------------------------------------------------
+
+    - name: Copy the test repositories
+      ansible.builtin.copy:
+        src: files/repos/
+        dest: "{{ molecule_init_repos_dir }}/"
+        owner: root
+        group: root
+        mode: "0644"
+        directory_mode: "0755"
+      diff: false
+
+    - name: Create the unit that serves them
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/molecule-repos.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Molecule test repositories
+          Before=ssh.service
+
+          [Service]
+          DynamicUser=yes
+          ExecStart=/usr/bin/python3 -m http.server {{ molecule_init_repos_port }} --bind 127.0.0.1 --directory {{ molecule_init_repos_dir }}
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Serve the test repositories, also after a reboot
+      ansible.builtin.systemd:
+        name: molecule-repos.service
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Wait for the test repositories
+      ansible.builtin.uri:
+        url: "{{ molecule_init_repos_url }}/keys/"
+      register: _repos
+      until: _repos is succeeded
+      retries: 20
+      delay: 1
+
+    - name: Create the directory of a key the role does not manage
+      ansible.builtin.file:
+        path: "{{ molecule_init_key_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install a key the role does not manage
+      ansible.builtin.copy:
+        src: files/repos/keys/key-path.gpg
+        dest: "{{ molecule_init_key_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # -- What an older version of the role left ----------------------------------
+
+    # `gone` does not exist: `apt-get update` fails while one of these is there.
+    - name: Create the repository files of the old role
+      ansible.builtin.copy:
+        dest: "/etc/apt/sources.list.d/{{ item.name }}.list"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          deb [signed-by=/etc/apt/trusted.gpg.d/{{ item.key }}.gpg] {{ molecule_init_repos_url }}/gone/{{ item.name }} releases main
+      loop: "{{ molecule_init_old_repositories }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Install the keys of the old role
+      ansible.builtin.copy:
+        src: files/repos/keys/key-path.gpg
+        dest: "/etc/apt/trusted.gpg.d/{{ item }}.gpg"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ molecule_init_old_repositories | map(attribute='key') | unique }}"
+
+    # Two entries of one repository with different keys stop APT altogether.
+    - name: Create an old-format twin of a repository the role adds
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/key-url.list
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          deb [signed-by=/etc/apt/trusted.gpg.d/key-url.asc] {{ molecule_init_repos_url }}/key-url stable main
+
+    - name: Install the key of the twin
+      ansible.builtin.copy:
+        src: files/repos/keys/key-url.asc
+        dest: /etc/apt/trusted.gpg.d/key-url.asc
+        owner: root
+        group: root
+        mode: "0644"
+
+    # -- Base repositories -------------------------------------------------------
+
+    - name: Debian - remove a package the repositories need
+      ansible.builtin.apt:
+        name: python3-debian
+        state: absent
+      when: ansible_facts['distribution'] == 'Debian'
+
+    - name: Debian - create the base files the role removes
+      ansible.builtin.copy:
+        dest: "/etc/apt/sources.list.d/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: debian.sources
+          content: |
+            Types: deb
+            URIs: {{ molecule_init_repos_url }}/gone/debian
+            Suites: trixie
+            Components: main
+        - name: non-free-firmware.list
+          content: |
+            deb {{ molecule_init_repos_url }}/gone/non-free-firmware trixie non-free-firmware
+      loop_control:
+        label: "{{ item.name }}"
+      when: ansible_facts['distribution'] == 'Debian'
+
+    - name: Ubuntu - save the base files the role must not touch
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ molecule_init_state_dir }}/{{ item | basename }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0600"
+      loop:
+        - /etc/apt/sources.list
+        - /etc/apt/sources.list.d/ubuntu.sources
+      when: ansible_facts['distribution'] == 'Ubuntu'
+
+    - name: Enable unattended upgrades
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+
+    # -- Reboot ------------------------------------------------------------------
+
+    # Without the disk an upgrade of grub-pc fails; the grub area sets it.
+    - name: Forget the disk of grub-pc
+      ansible.builtin.debconf:
+        name: grub-pc
+        question: grub-pc/install_devices
+        vtype: multiselect
+        value: ""
+
+    # As DKMS leaves it. It must not count as the newest kernel.
+    - name: Create a module directory without a kernel
+      ansible.builtin.file:
+        path: /lib/modules/99.0.0-molecule
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # There a new kernel is not certain, so the file asks for the reboot.
+    - name: Ubuntu - require a reboot
+      ansible.builtin.file:
+        path: /var/run/reboot-required
+        state: touch
+        owner: root
+        group: root
+        mode: "0644"
+      when: ansible_facts['distribution'] == 'Ubuntu'
+
+    - name: Read the boot ID
+      ansible.builtin.slurp:
+        src: /proc/sys/kernel/random/boot_id
+      register: _boot_id
+
+    - name: Save the boot ID
+      ansible.builtin.copy:
+        content: "{{ _boot_id.content | b64decode }}"
+        dest: "{{ molecule_init_state_dir }}/boot_id"
+        owner: root
+        group: root
+        mode: "0600"
+
+    # -- Users -------------------------------------------------------------------
+
+    # The Ubuntu box is like this, the Debian one has a file of its own.
+    - name: Give the login user sudo through the cloud-init file
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/90-cloud-init-users
+        owner: root
+        group: root
+        mode: "0440"
+        content: |
+          # User rules for {{ ansible_user }}
+          {{ ansible_user }} ALL=(ALL) NOPASSWD:ALL
+        validate: "visudo -cf %s"
+
+    - name: Remove its other sudo file
+      ansible.builtin.file:
+        path: "/etc/sudoers.d/{{ ansible_user }}"
+        state: absent
+
+    - name: Generate the SSH key of the user the role creates
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -f, "{{ molecule_init_user_key }}"]
+        creates: "{{ molecule_init_user_key }}"
+
+    - name: Give root a password
+      ansible.builtin.command:
+        argv: [chpasswd]
+        stdin: "root:molecule"
+      changed_when: true
+
+    - name: Create the SSH directory of root
+      ansible.builtin.file:
+        path: /root/.ssh
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Give root an SSH key
+      ansible.builtin.copy:
+        src: "{{ molecule_init_user_key }}.pub"
+        dest: /root/.ssh/authorized_keys
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0600"

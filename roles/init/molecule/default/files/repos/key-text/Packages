@@ -1,0 +1,11 @@
+Package: molecule-key-text
+Version: 1.0
+Architecture: all
+Maintainer: Molecule <root@localhost>
+Filename: ./molecule-key-text_1.0_all.deb
+Size: 528
+MD5sum: 418a479c1ff52cfc348987574a015d21
+SHA1: 65a90cc3c85e75aa6344fdbd5628eb98d0ca830d
+SHA256: 6a7bb088204dc86bafa57576f67cfbb5c3e803ca788ef4114ef32f813f9f9f80
+Description: test package
+

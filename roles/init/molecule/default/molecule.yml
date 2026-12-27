@@ -1,20 +1,35 @@
 ---
-driver:
-  name: podman
+# APT repositories, the reboot and the users area on a freshly booted image.
+#
+# side_effect holds the cases that change the state again or have to fail, so it
+# runs after verify.
+provisioner:
+  inventory:
+    host_vars:
+      # A third-party kernel: the role has to boot into it.
+      debian13:
+        molecule_init_host_repositories:
+          - name: dkc
+            uris: ["https://dkc-linux.romancello.net"]
+            suites: ["trixie"]
+            components: ["main"]
+            architectures: ["amd64"]
+            key_url: "https://dkc-linux.romancello.net/keys/dkc-archive-keyring.gpg"
+        # v2 runs on any CPU a CI runner may have.
+        molecule_init_host_packages: ["dkc-linux-image-v2-amd64"]
+        molecule_init_host_kernel: dkc
+      ubuntu2604:
+        molecule_init_host_repositories: []
+        molecule_init_host_packages: []
+        molecule_init_host_kernel: generic
 
-platforms:
-  - name: molecule-init
-    image: "docker.io/library/debian:trixie"
-    pre_build_image: false
-    systemd: always
-    network: "${MP_NETWORK:-slirp4netns}"
-    # SYS_ADMIN: prepare mounts a small tmpfs on /boot
-    # unmask=/proc/*: systemd PID 1 reads /proc/sys/* during boot
-    security_opts:
-      - "label=disable"
-      - "unmask=/proc/*"
-      - "apparmor=unconfined"
-    capabilities:
-      - SYS_ADMIN
-    command: ""
-    override_command: false
+scenario:
+  test_sequence:
+    - dependency
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - side_effect
+    - destroy
