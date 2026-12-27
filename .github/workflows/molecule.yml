@@ -39,11 +39,15 @@ jobs:
           # plugins / runtime redirects). When any of these change we run
           # every ENABLE_CI scenario across all roles, not just the ones
           # whose role files changed.
-          GLOBAL_PATTERN='^(galaxy\.yml|tests/vm/|\.github/scripts/|\.github/workflows/molecule\.yml|\.ansible-lint|plugins/|meta/runtime\.yml|requirements\.yml)'
-          if echo "$CHANGED_FILES" | grep -qE "$GLOBAL_PATTERN"; then
+          GLOBAL_PATTERN='^(\.github/scripts/|\.github/workflows/molecule\.yml|\.ansible-lint|plugins/|meta/runtime\.yml|requirements\.yml)'
+          # galaxy.yml counts unless only the collection version changed: a
+          # release bump affects no role.
+          GALAXY_CHANGE=$(git diff --unified=0 "${BASE}" "${HEAD}" -- galaxy.yml \
+            | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) |^[+-]version:' || true)
+          if [ -n "$GALAXY_CHANGE" ] || echo "$CHANGED_FILES" | grep -qE "$GLOBAL_PATTERN"; then
             GLOBAL_CHANGE="true"
             echo "Global change detected — will run every ENABLE_CI scenario:"
-            echo "$CHANGED_FILES" | grep -E "$GLOBAL_PATTERN" | sed 's/^/  /'
+            echo "$CHANGED_FILES" | grep -E "$GLOBAL_PATTERN|^galaxy\.yml$" | sed 's/^/  /'
           else
             GLOBAL_CHANGE="false"
           fi
@@ -57,7 +61,12 @@ jobs:
             done)
             echo "Candidate roles (all roles with molecule/):"
           else
-            CANDIDATE_ROLES=$(echo "$CHANGED_FILES" | grep '^roles/' | cut -d'/' -f2 | sort -u | while read -r role; do
+            # The VM harness concerns only the roles that use it.
+            VM_ROLES=""
+            if echo "$CHANGED_FILES" | grep -q '^tests/vm/'; then
+              VM_ROLES=$(find roles -path '*/molecule/ENABLE_VM' | cut -d'/' -f2)
+            fi
+            CANDIDATE_ROLES=$({ echo "$CHANGED_FILES" | grep '^roles/' | cut -d'/' -f2; echo "$VM_ROLES"; } | sed '/^$/d' | sort -u | while read -r role; do
               if [ -d "roles/${role}/molecule" ]; then
                 echo "$role"
               fi
