@@ -75,25 +75,30 @@ jobs:
           fi
           echo "$CANDIDATE_ROLES" | sed 's/^/  /'
 
-          # Build matrix: for each candidate role, find all scenarios with
-          # ENABLE_CI. ENABLE_VM roles get a job per VM platform.
-          VM_MACHINES=$(sed -n 's/^  - name: //p' tests/vm/base.yml | jq -Rnc '[inputs]')
+          # Build matrix: a job per scenario with ENABLE_CI; a role with
+          # ENABLE_VM gets one job that runs its scenarios one after another.
           MATRIX="[]"
           for role in $CANDIDATE_ROLES; do
-            MACHINES='[""]'
-            if [ -f "roles/${role}/molecule/ENABLE_VM" ]; then
-              MACHINES="$VM_MACHINES"
-            fi
+            SCENARIOS=""
             for scenario_dir in roles/${role}/molecule/*/; do
               scenario=$(basename "$scenario_dir")
               if [ -f "${scenario_dir}ENABLE_CI" ]; then
-                MATRIX=$(echo "$MATRIX" | jq -c --arg role "$role" --arg scenario "$scenario" --argjson machines "$MACHINES" \
-                  '. + [$machines[] | {role: $role, scenario: $scenario, machine: .}]')
+                SCENARIOS="${SCENARIOS} ${scenario}"
                 echo "  ${role} / ${scenario} (ENABLE_CI found)"
               else
                 echo "  ${role} / ${scenario} (skipped, no ENABLE_CI)"
               fi
             done
+            if [ -f "roles/${role}/molecule/ENABLE_VM" ]; then
+              VM=true
+            else
+              VM=false
+            fi
+            MATRIX=$(echo "$MATRIX" | jq -c --arg role "$role" --arg scenarios "$SCENARIOS" --argjson vm "$VM" '
+              ($scenarios | split(" ") | map(select(. != ""))) as $all
+              | . + (if $all == [] then []
+                     elif $vm then [{role: $role, scenario: ($all | join(" ")), vm: true}]
+                     else [$all[] | {role: $role, scenario: ., vm: false}] end)')
           done
 
           echo "Matrix: $MATRIX"
@@ -108,7 +113,7 @@ jobs:
           echo "matrix=$(echo "$MATRIX" | jq -c '.')" >> "$GITHUB_OUTPUT"
 
   test:
-    name: "${{ matrix.role }} / ${{ matrix.scenario }}${{ matrix.machine && format(' / {0}', matrix.machine) }}"
+    name: "${{ matrix.role }}${{ !matrix.vm && format(' / {0}', matrix.scenario) || '' }}"
     needs: detect
     if: needs.detect.outputs.has_jobs == 'true'
     runs-on: ubuntu-26.04
@@ -126,22 +131,22 @@ jobs:
       # image does not document crun, and Podman's `crun | runc` dependency
       # can be satisfied by Docker's runc, so install it explicitly.
       - name: Install crun
-        if: ${{ !matrix.machine }}
+        if: ${{ !matrix.vm }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends crun
 
       - name: Install the VM harness requirements
-        if: ${{ matrix.machine }}
+        if: ${{ matrix.vm }}
         run: bash ansible_collections/kogeler/mini_pig/tests/vm/runner.sh
 
       # base.yml pins the box versions, so a new version is a new key.
-      - name: Cache the VM image
-        if: ${{ matrix.machine }}
+      - name: Cache the VM images
+        if: ${{ matrix.vm }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.vagrant.d/boxes
-          key: vagrant-box-${{ matrix.machine }}-${{ hashFiles('ansible_collections/kogeler/mini_pig/tests/vm/base.yml') }}
+          key: vagrant-boxes-${{ hashFiles('ansible_collections/kogeler/mini_pig/tests/vm/base.yml') }}
 
       - name: Install dependencies
         run: |
@@ -163,15 +168,36 @@ jobs:
       # scenario itself. `--base-config` silently ignores missing paths,
       # so this works whether or not the role has a shared base file.
       - name: Molecule test
+        if: ${{ !matrix.vm }}
         working-directory: ansible_collections/kogeler/mini_pig/roles/${{ matrix.role }}
         env:
           # Exercise Telemt's live direct-mode Fake-TLS probe in both of its
           # CI scenarios. Other roles do not consume this variable.
           MP_RUN_MTP_PING: ${{ matrix.role == 'telemt' && '1' || '0' }}
-        # With a machine: on a VM of that platform (tests/vm/README.md).
+        run: molecule -c molecule/shared/base.yml test -s "${{ matrix.scenario }}"
+
+      # Fresh VMs of every platform for each scenario (tests/vm/README.md). A
+      # failed scenario does not stop the next ones.
+      - name: Molecule test on virtual machines
+        if: ${{ matrix.vm }}
+        working-directory: ansible_collections/kogeler/mini_pig/roles/${{ matrix.role }}/molecule
         run: |
-          if [ -n "${{ matrix.machine }}" ]; then
-            make -C molecule "${{ matrix.scenario }}-vm-test" VM_MACHINES="${{ matrix.machine }}"
-          else
-            molecule -c molecule/shared/base.yml test -s "${{ matrix.scenario }}"
+          printf '| Scenario | Result | Minutes |\n|---|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          failed=""
+          for scenario in ${{ matrix.scenario }}; do
+            echo "::group::${scenario}"
+            start=$SECONDS
+            result=passed
+            if ! make "${scenario}-vm-test"; then
+              result=FAILED
+              failed="${failed} ${scenario}"
+              make "${scenario}-vm-destroy"
+            fi
+            echo "::endgroup::"
+            echo "${scenario}: ${result}"
+            echo "| ${scenario} | ${result} | $(( (SECONDS - start + 30) / 60 )) |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Failed scenarios:${failed}"
+            exit 1
           fi

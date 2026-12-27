@@ -6,8 +6,9 @@ bridging, modules, sysctls, AppArmor. A container shares the host's kernel, a VM
 has the one of its distro.
 
 Molecule does not create the machines. `vm.mk` starts them, writes their SSH
-config, and Molecule connects to them as to existing hosts. CI runs the same VMs,
-one job per scenario and platform.
+config, and Molecule connects to them as to existing hosts. CI runs the same VMs
+with the same command: one job per role, its scenarios one after another, each on
+fresh VMs of all platforms at once.
 
 | File | Purpose |
 |---|---|
@@ -27,8 +28,8 @@ one job per scenario and platform.
 2. Remove `driver` and `platforms` from the role's Molecule configs. What a
    `Dockerfile.j2` installed goes to `prepare.yml`.
 3. Create an empty `roles/<role>/molecule/ENABLE_VM`: CI then runs the
-   scenarios that have `ENABLE_CI` through this harness, on every platform of
-   `base.yml` in parallel.
+   scenarios that have `ENABLE_CI` through this harness, in one job. A new
+   scenario makes that job longer, not the list of jobs.
 
 Hosts are named after the platforms: `debian13`, `ubuntu2604`, `debian12`.
 Playbooks use `hosts: all`. The harness config is merged first, then
@@ -41,9 +42,8 @@ defaults for a role. The images are the same for all roles.
 
 Nothing here names a role or this collection, but `vm.mk` expects the layout
 `<role>/molecule/{Makefile,<scenario>/molecule.yml}`. Copy the directory, and in
-CI run `runner.sh`, then
-`make -C <role>/molecule <scenario>-vm-test VM_MACHINES=<platform>`, one scenario
-and platform per job (here: `.github/workflows/molecule.yml`).
+CI run `runner.sh`, then `make -C <role>/molecule <scenario>-vm-test` for each
+scenario (here: `.github/workflows/molecule.yml`).
 
 ## Targets
 
