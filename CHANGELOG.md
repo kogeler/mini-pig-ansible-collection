@@ -4,6 +4,41 @@ Changes of the `kogeler.mini_pig` collection, all roles, newest first. For
 versions before 1.6.0 see the
 [merged pull requests](https://github.com/kogeler/mini-pig-ansible-collection/pulls?q=is%3Apr+is%3Amerged).
 
+## 1.7.0
+
+### `init`
+
+- Added `init_apt_repositories_extra`: any APT repositories as a list. Keys go to
+  `/etc/apt/keyrings` and are bound to their repository; `state: absent` removes
+  a repository; a changed repository that does not work fails the role with the
+  message of APT. See the new [README](roles/init/README.md) of the role. Needs
+  ansible-core 2.15.
+- Removed the xanmod kernel (`init_apt_xanmod_kernel_enable`,
+  `init_apt_xanmod_kernel`, `init_apt_xanmod_kernel_apt_gpg_url`) and the Google
+  Cloud CLI (`init_apt_google_cloud_sdk_enable`). The variables have no effect
+  any more. The repository files and keys are removed from the hosts, installed
+  packages stay: a host on an xanmod kernel keeps it without updates. Both can be
+  added back as entries of the list.
+- The role no longer removes the packages `linux-xanmod`, `linux-xanmod-x64v1`,
+  `google-cloud-sdk` and `google-cloud-cli`.
+- Fixed: the role failed on a Debian image without an APT index.
+- Fixed: the reboot decision (`init_apt_reboot_if_required`) did not see a new
+  build of the same kernel version, and a leftover directory in `/lib/modules`
+  rebooted the host on every run. It now compares full names of the kernels in
+  `/boot`: a host with a newer build waiting reboots on the next run.
+- Fixed: the role removed the cloud-init sudo file even when it was the only
+  source of rights of the Ansible user, and lost access half-way. The file now
+  stays until the user is in the `sudo` group. The users area reconnects to the
+  host on every run.
+- Added `linux-base` to the installed packages, and `python3-debian` on hosts with
+  added repositories.
+
+### Tests
+
+- `init` is tested on virtual machines, Debian 13 and Ubuntu 26.04.
+- VM harness: `ansible_user` is set, `<scenario>-vm-side-effect` runs that step
+  alone.
+
 ## 1.6.0
 
 ### `iptables`

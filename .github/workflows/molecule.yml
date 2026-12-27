@@ -140,13 +140,14 @@ jobs:
         if: ${{ matrix.vm }}
         run: bash ansible_collections/kogeler/mini_pig/tests/vm/runner.sh
 
-      # base.yml pins the box versions, so a new version is a new key.
+      # base.yml pins the box versions, so a new version is a new key. Per role:
+      # not every role uses all boxes, and the first job to save a key owns it.
       - name: Cache the VM images
         if: ${{ matrix.vm }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.vagrant.d/boxes
-          key: vagrant-boxes-${{ hashFiles('ansible_collections/kogeler/mini_pig/tests/vm/base.yml') }}
+          key: vagrant-boxes-${{ matrix.role }}-${{ hashFiles('ansible_collections/kogeler/mini_pig/tests/vm/base.yml') }}
 
       - name: Install dependencies
         run: |

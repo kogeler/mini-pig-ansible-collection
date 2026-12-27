@@ -1,0 +1,62 @@
+---
+# Lists the role has to refuse before it changes anything. `valid` is an entry
+# without a key.
+molecule_init_valid:
+  name: valid
+  uris: ["{{ molecule_init_repos_url }}/spare"]
+  suites: ["stable"]
+  components: ["main"]
+
+molecule_init_invalid_repositories:
+  - case: not a list
+    repositories: {name: valid}
+  - case: a one-line entry
+    repositories: ["deb https://repo.example.invalid stable main"]
+  - case: no name
+    repositories: [{uris: ["https://repo.example.invalid"], suites: ["./"], key_path: /key.gpg}]
+  - case: a name with a capital letter
+    repositories: ["{{ molecule_init_valid | combine({'name': 'Valid', 'key_path': '/key.gpg'}) }}"]
+  - case: a name with an underscore
+    repositories: ["{{ molecule_init_valid | combine({'name': 'va_lid', 'key_path': '/key.gpg'}) }}"]
+  - case: a path instead of a name
+    repositories: [{name: ../valid, state: absent}]
+  - case: the base file of Ubuntu
+    repositories: [{name: ubuntu, state: absent}]
+  - case: the base file of Debian
+    repositories: ["{{ molecule_init_valid | combine({'name': 'debian', 'key_path': '/key.gpg'}) }}"]
+  - case: a key of Debian
+    repositories: [{name: debian-archive-trixie-stable, state: absent}]
+  - case: a key of Ubuntu
+    repositories: [{name: ubuntu-keyring-2018-archive, state: absent}]
+  - case: the same name twice
+    repositories:
+      - "{{ molecule_init_valid | combine({'key_path': '/key.gpg'}) }}"
+      - {name: valid, state: absent}
+  - case: an unknown state
+    repositories: ["{{ molecule_init_valid | combine({'key_path': '/key.gpg', 'state': 'disabled'}) }}"]
+  - case: an unknown field
+    repositories: ["{{ molecule_init_valid | combine({'key_path': '/key.gpg', 'signed_by': '/key.gpg'}) }}"]
+  - case: a field that turns the signature check off
+    repositories: ["{{ molecule_init_valid | combine({'key_path': '/key.gpg', 'trusted': true}) }}"]
+  - case: no uris
+    repositories: [{name: valid, suites: ["./"], key_path: /key.gpg}]
+  - case: empty suites
+    repositories: ["{{ molecule_init_valid | combine({'suites': [], 'key_path': '/key.gpg'}) }}"]
+  - case: no components
+    repositories: [{name: valid, uris: ["https://repo.example.invalid"], suites: ["stable"], key_path: /key.gpg}]
+  - case: components of a flat repository
+    repositories: ["{{ molecule_init_valid | combine({'suites': ['./'], 'key_path': '/key.gpg'}) }}"]
+  - case: no key
+    repositories: ["{{ molecule_init_valid }}"]
+  - case: an empty key
+    repositories: ["{{ molecule_init_valid | combine({'key_text': ''}) }}"]
+  - case: a key text that is not one
+    repositories: ["{{ molecule_init_valid | combine({'key_text': '/key.gpg'}) }}"]
+  - case: two keys
+    repositories: ["{{ molecule_init_valid | combine({'key_path': '/key.gpg', 'key_url': 'https://repo.example.invalid/key.asc'}) }}"]
+  - case: a key file of another type
+    repositories: ["{{ molecule_init_valid | combine({'key_src': 'files/key.pub'}) }}"]
+  - case: a relative key path
+    repositories: ["{{ molecule_init_valid | combine({'key_path': 'key.gpg'}) }}"]
+  - case: a key address that is not one
+    repositories: ["{{ molecule_init_valid | combine({'key_url': 'repo.example.invalid/key.asc'}) }}"]

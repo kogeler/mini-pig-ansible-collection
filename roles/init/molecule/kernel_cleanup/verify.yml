@@ -1,0 +1,50 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - ../shared/vars/common.yml
+    - ../../vars/main.yml
+  vars:
+    _kept_images: "{{ molecule_init_kernels | selectattr('kept') | map(attribute='image') | sort }}"
+  tasks:
+    - name: Read installed packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: Read kernels in /boot
+      ansible.builtin.find:
+        paths: /boot
+        patterns: "vmlinuz-*"
+      register: _boot_kernels
+
+    # The running kernel is older than every dummy: it stays only because it runs.
+    - name: Assert only the expected kernels and the running one are installed
+      ansible.builtin.assert:
+        that:
+          - _installed == _expected
+        fail_msg: "Expected {{ _expected }}, got {{ _installed }}"
+      vars:
+        _installed: "{{ ansible_facts.packages.keys() | select('search', 'linux-image-[0-9]') | sort }}"
+        _expected: "{{ (_kept_images + ['linux-image-' ~ ansible_facts['kernel']]) | sort }}"
+
+    - name: Assert /boot holds only the expected kernels
+      ansible.builtin.assert:
+        that:
+          - _installed == _expected
+        fail_msg: "Expected {{ _expected }}, got {{ _installed }}"
+      vars:
+        _installed: "{{ _boot_kernels.files | map(attribute='path') | map('basename') | sort }}"
+        _expected: "{{ _kept_images | map('regex_replace', '^.*linux-image-', 'vmlinuz-') | sort }}"
+
+    - name: Assert the kernel metapackage survived and was upgraded
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_facts.packages[molecule_init_kernel_metapackage.name][0].version
+            == molecule_init_kernel_metapackage.upgraded
+
+    - name: Assert the packages the role does not want are gone
+      ansible.builtin.assert:
+        that:
+          - _init_packages_remove | intersect(ansible_facts.packages.keys()) | length == 0

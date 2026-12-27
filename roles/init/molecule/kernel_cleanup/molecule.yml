@@ -1,0 +1,99 @@
+---
+# Old-kernel cleanup on a /boot too small for one more kernel.
+#
+# Dummy kernels, versioned like the real ones but newer than anything in the
+# distro. `installed`: present before the role runs. `kept`: expected after it.
+provisioner:
+  inventory:
+    host_vars:
+      debian13:
+        molecule_init_kernel_metapackage:
+          name: linux-image-amd64
+          installed: "90.12.117-1"
+          upgraded: "90.12.122-1"
+        # A new backports kernel and an old one that is still pinned.
+        molecule_init_kernels_requested:
+          - "linux-image-92.3.4+deb13-amd64"
+          - "linux-image-92.0.13+deb13-amd64"
+        molecule_init_kernels_distro:
+          # The full upgrade pulls in the last one through the metapackage.
+          - image: "linux-image-90.12.107+deb13-amd64"
+            version: "90.12.107-1"
+            installed: true
+            kept: false
+          - image: "linux-image-90.12.117+deb13-amd64"
+            version: "90.12.117-1"
+            metapackage: linux-image-amd64
+            installed: true
+            kept: true
+          - image: "linux-image-90.12.122+deb13-amd64"
+            version: "90.12.122-1"
+            metapackage: linux-image-amd64
+            installed: false
+            kept: true
+          # Backports: every kernel is on its own X.Y line.
+          - image: "linux-image-91.18.15+deb13-amd64"
+            version: "91.18.15-1~bpo13+1"
+            installed: true
+            kept: false
+          - image: "linux-image-92.0.13+deb13-amd64"
+            version: "92.0.13-1~bpo13+1"
+            installed: true
+            kept: true
+          - image: "linux-image-92.1.13+deb13-amd64"
+            version: "92.1.13-1~bpo13+1"
+            installed: true
+            kept: false
+          - image: "linux-image-92.2.12+deb13-amd64"
+            version: "92.2.12-1~bpo13+1"
+            installed: true
+            kept: true
+          - image: "linux-image-92.3.4+deb13-amd64"
+            version: "92.3.4-1~bpo13+1"
+            installed: false
+            kept: true
+
+      ubuntu2604:
+        # The image has linux-image-virtual, this one is not taken.
+        molecule_init_kernel_metapackage:
+          name: linux-image-generic
+          installed: "90.12.0-117.117"
+          upgraded: "90.12.0-122.122"
+        molecule_init_kernels_requested:
+          - "linux-image-90.12.0-125-generic"
+          - "linux-image-90.12.0-103-generic"
+        molecule_init_kernels_distro:
+          - image: "linux-image-90.12.0-95-generic"
+            version: "90.12.0-95.95"
+            installed: true
+            kept: false
+          - image: "linux-image-90.12.0-99-generic"
+            version: "90.12.0-99.99"
+            installed: true
+            kept: false
+          - image: "linux-image-90.12.0-101-generic"
+            version: "90.12.0-101.101"
+            installed: true
+            kept: false
+          - image: "linux-image-90.12.0-103-generic"
+            version: "90.12.0-103.103"
+            installed: true
+            kept: true
+          - image: "linux-image-90.12.0-107-generic"
+            version: "90.12.0-107.107"
+            installed: true
+            kept: false
+          - image: "linux-image-90.12.0-117-generic"
+            version: "90.12.0-117.117"
+            metapackage: linux-image-generic
+            installed: true
+            kept: false
+          - image: "linux-image-90.12.0-122-generic"
+            version: "90.12.0-122.122"
+            metapackage: linux-image-generic
+            installed: false
+            kept: true
+          - image: "linux-image-90.12.0-125-generic"
+            version: "90.12.0-125.125"
+            installed: false
+            kept: true

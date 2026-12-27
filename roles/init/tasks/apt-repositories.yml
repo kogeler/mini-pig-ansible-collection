@@ -1,0 +1,121 @@
+---
+# Copyright © 2026 kogeler
+# SPDX-License-Identifier: Apache-2.0
+
+# Adds _init_apt_repositories_present; apt.yml has removed the files of the
+# absent ones and of older formats by now.
+- name: init | apt | gather installed packages
+  ansible.builtin.package_facts:
+    manager: apt
+
+# Only when missing: a repository somebody broke must not stop the update here,
+# before the tasks below can repair it.
+- name: init | apt | install the dependency of the repository module
+  ansible.builtin.apt:
+    name: python3-debian
+    update_cache: true
+    install_recommends: false
+  when: "'python3-debian' not in ansible_facts.packages"
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: init | apt | create the directory of repository keys
+  ansible.builtin.file:
+    path: "{{ _init_apt_keyrings_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: init | apt | add and check repositories
+  block:
+    - name: init | apt | copy repository keys
+      ansible.builtin.copy:
+        src: "{{ item.key_src | default(omit) }}"
+        content: "{{ (item.key_text | trim ~ '\n') if item.key_text is defined else omit }}"
+        dest: "{{ _init_apt_copied_key }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: _init_apt_repository_keys_register
+      loop: >-
+        {{ _init_apt_repositories_present
+           | rejectattr('key_url', 'defined') | rejectattr('key_path', 'defined') | list }}
+      loop_control:
+        label: "{{ item.name }}"
+
+    # With a key_url the module picks the extension by the content of the key.
+    - name: init | apt | add repositories
+      ansible.builtin.deb822_repository:
+        name: "{{ item.name }}"
+        types: "{{ item.types | default(omit) }}"
+        uris: "{{ item.uris }}"
+        suites: "{{ item.suites }}"
+        components: "{{ item.components | default(omit) }}"
+        architectures: "{{ item.architectures | default(omit) }}"
+        languages: "{{ item.languages | default(omit) }}"
+        targets: "{{ item.targets | default(omit) }}"
+        enabled: "{{ item.enabled | default(omit) }}"
+        pdiffs: "{{ item.pdiffs | default(omit) }}"
+        by_hash: "{{ item.by_hash | default(omit) }}"
+        check_date: "{{ item.check_date | default(omit) }}"
+        check_valid_until: "{{ item.check_valid_until | default(omit) }}"
+        date_max_future: "{{ item.date_max_future | default(omit) }}"
+        inrelease_path: "{{ item.inrelease_path | default(omit) }}"
+        signed_by: "{{ item.key_url | default(item.key_path) | default(_init_apt_copied_key) }}"
+        mode: "0644"
+      register: _init_apt_repositories_register
+      loop: "{{ _init_apt_repositories_present }}"
+      loop_control:
+        label: "{{ item.name }}"
+      ignore_errors: "{{ ansible_check_mode }}"
+
+    - name: init | apt | remove keys the repositories no longer use
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ [_init_apt_keyrings_dir ~ '/']
+           | product(_init_apt_repositories_present | map(attribute='name'), ['.asc', '.gpg']) | map('join')
+           | intersect(_init_apt_files_register.files | map(attribute='path'))
+           | difference(_init_apt_repositories_register.results | map(attribute='key_filename', default='')) }}
+  # Also after an error: the next run would see no change in a repository that
+  # was added before it, and would not check it.
+  always:
+    # apt-get by itself only warns about an address that does not answer and
+    # about a key that stopped to match, the apt module hides the reason.
+    - name: init | apt | update the index of each changed repository
+      ansible.builtin.command:
+        argv:
+          - apt-get
+          - update
+          - -oDir::Etc::sourcelist={{ _init_apt_sources_dir }}/{{ item }}.sources
+          - -oDir::Etc::sourceparts=-
+          - -oAPT::Get::List-Cleanup=0
+          - -oAPT::Update::Error-Mode=any
+      register: _init_apt_repository_update_register
+      # apt-daily.service may hold the lock.
+      until: "'/var/lib/apt/lists/lock' not in _init_apt_repository_update_register.stderr | default('')"
+      retries: 12
+      delay: 5
+      changed_when: false
+      failed_when: false
+      loop: >-
+        {{ (_init_apt_repository_keys_register.results + _init_apt_repositories_register.results | default([]))
+           | selectattr('changed') | map(attribute='item.name') | unique }}
+
+    # So the host keeps a working APT and the next run checks the repository again.
+    - name: init | apt | remove repositories that do not work
+      ansible.builtin.file:
+        path: "{{ _init_apt_sources_dir }}/{{ item }}.sources"
+        state: absent
+      loop: "{{ _init_apt_repositories_broken | map(attribute='item') }}"
+
+    - name: init | apt | check | the changed repositories work
+      ansible.builtin.assert:
+        that:
+          - _init_apt_repositories_broken | length == 0
+        fail_msg: >-
+          Not added, APT cannot use them:
+          {{ _init_apt_repositories_broken | map(attribute='item') | join(', ') }}.
+          {{ _init_apt_repositories_broken | map(attribute='stderr') | join(' ') }}
+        quiet: true

@@ -25,11 +25,83 @@ _init_packages:
   - "btrfs-compsize"
   - "wget"
   - "netcat-openbsd"
+  # linux-version, for the reboot decision
+  - "linux-base"
 
 _init_packages_remove:
-  - "linux-xanmod"
-  - "linux-xanmod-x64v1"
   - "chrony"
+
+# Repositories of the role itself. The absent ones are from before 1.7.0.
+_init_apt_repositories:
+  - name: xanmod
+    state: absent
+  - name: xanmod-kernel
+    state: absent
+  - name: google-cloud-sdk
+    state: absent
+  - name: gce_sdk
+    state: absent
+
+# An entry of the user replaces the one of the role with the same name.
+_init_apt_repositories_all: >-
+  {{ (_init_apt_repositories
+      | rejectattr('name', 'in', init_apt_repositories_extra | map(attribute='name') | list) | list)
+     + init_apt_repositories_extra }}
+_init_apt_repositories_absent: >-
+  {{ _init_apt_repositories_all | selectattr('state', 'defined') | selectattr('state', 'equalto', 'absent') | list }}
+_init_apt_repositories_present: >-
+  {{ _init_apt_repositories_all
+     | rejectattr('name', 'in', _init_apt_repositories_absent | map(attribute='name') | list) | list }}
+
+_init_apt_sources_dir: "/etc/apt/sources.list.d"
+_init_apt_keyrings_dir: "/etc/apt/keyrings"
+_init_apt_old_keyrings_dir: "/etc/apt/trusted.gpg.d"
+
+# For a loop over the repositories: where the key from key_text or key_src goes.
+_init_apt_copied_key: >-
+  {{ _init_apt_keyrings_dir }}/{{ item.name }}{{ '.asc' if item.key_text is defined else item.key_src | splitext | last }}
+
+# Files to remove. A present repository loses the ones of the older format: two
+# entries of one repository with different keys stop APT altogether.
+_init_apt_repository_stale_files: >-
+  {{ ([_init_apt_sources_dir ~ '/'] | product(_init_apt_repositories_absent | map(attribute='name'), ['.sources', '.list']) | map('join') | list)
+     + ([_init_apt_sources_dir ~ '/'] | product(_init_apt_repositories_present | map(attribute='name'), ['.list']) | map('join') | list)
+     + ([_init_apt_keyrings_dir ~ '/'] | product(_init_apt_repositories_absent | map(attribute='name'), ['.asc', '.gpg']) | map('join') | list)
+     + ([_init_apt_old_keyrings_dir ~ '/'] | product(_init_apt_repositories_all | map(attribute='name'), ['.asc', '.gpg']) | map('join')
+        | difference(_init_apt_repositories_present | selectattr('key_path', 'defined') | map(attribute='key_path') | list)) }}
+
+# Of the ones changed in this run. No `rc` in check mode.
+_init_apt_repositories_broken: >-
+  {{ _init_apt_repository_update_register.results
+     | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | list }}
+
+# Parameters of deb822_repository. The ones that turn the signature check off
+# (trusted, allow_*) are left out on purpose.
+_init_apt_repository_fields:
+  - name
+  - state
+  - types
+  - uris
+  - suites
+  - components
+  - architectures
+  - languages
+  - targets
+  - enabled
+  - pdiffs
+  - by_hash
+  - check_date
+  - check_valid_until
+  - date_max_future
+  - inrelease_path
+_init_apt_repository_key_regexes:
+  key_url: '^[a-z]+://.'
+  key_text: '-----BEGIN PGP PUBLIC KEY BLOCK-----'
+  key_src: '\.(asc|gpg)\Z'
+  key_path: '^/.'
+_init_apt_repository_key_fields: "{{ _init_apt_repository_key_regexes.keys() | list }}"
+# The base files and the keys of the systems themselves.
+_init_apt_repository_reserved_regex: '^(debian|ubuntu|debian-archive-.*|ubuntu-keyring-.*)\Z'
 
 _init_timesyncd_conf_path: "/etc/systemd/timesyncd.conf"
 _init_timesyncd_unit_path: "/lib/systemd/system/systemd-timesyncd.service"
@@ -37,6 +109,8 @@ _init_timesyncd_unit_path: "/lib/systemd/system/systemd-timesyncd.service"
 _init_systemd_resolved_unit_path: "/lib/systemd/system/systemd-resolved.service"
 
 _init_apt_auto_upgrades_conf_path: "/etc/apt/apt.conf.d/20auto-upgrades"
+
+_init_cloud_init_sudoers_path: "/etc/sudoers.d/90-cloud-init-users"
 
 # GPT partition type GUID for "BIOS boot" partition (UEFI spec, Annex N).
 # Used to identify which GPT disks are valid BIOS-grub install targets.

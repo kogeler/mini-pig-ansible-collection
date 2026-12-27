@@ -1,0 +1,11 @@
+Package: molecule-key-path
+Version: 1.0
+Architecture: all
+Maintainer: Molecule <root@localhost>
+Filename: pool/stable/molecule-key-path_1.0_all.deb
+Size: 528
+MD5sum: bce8c726095aaf6966656e1ec591879b
+SHA1: 2c7fe166cb3d50b2c9bc4841d46961d8d8fc263e
+SHA256: ad043c16f1b1d000162ee8bc288f1792a04d97be10364f852186e650354a471e
+Description: test package
+

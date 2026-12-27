@@ -42,7 +42,45 @@
     path: "/root/.ssh/authorized_keys"
     state: absent
 
+# sudo may take the groups from the SSH session, which is older than the tasks
+# above. `when` does not work here.
+- name: init | users | reconnect to apply new groups
+  ansible.builtin.meta: reset_connection
+
+- name: init | users | check the cloud-init sudoers config
+  ansible.builtin.stat:
+    path: "{{ _init_cloud_init_sudoers_path }}"
+  register: _init_cloud_init_sudoers_stat_register
+
+- name: init | users | read the cloud-init sudoers config
+  ansible.builtin.slurp:
+    src: "{{ _init_cloud_init_sudoers_path }}"
+  register: _init_cloud_init_sudoers_register
+  when: _init_cloud_init_sudoers_stat_register.stat.exists
+
+- name: init | users | read the members of the sudo group
+  ansible.builtin.getent:
+    database: group
+    key: sudo
+
+# The role must not cut off its own access.
+- name: init | users | check that the Ansible user does not depend on it
+  ansible.builtin.set_fact:
+    _init_cloud_init_sudoers_removable: >-
+      {{ ansible_user in ansible_facts['getent_group']['sudo'][-1] | split(',')
+         or (_init_cloud_init_sudoers_register.content | default('') | b64decode)
+            is not search('(?m)^' ~ (ansible_user | regex_escape) ~ '\s') }}
+
 - name: init | users | remove cloud-init sudoers config
   ansible.builtin.file:
-    path: "/etc/sudoers.d/90-cloud-init-users"
+    path: "{{ _init_cloud_init_sudoers_path }}"
     state: absent
+  when: _init_cloud_init_sudoers_removable | bool
+
+- name: init | users | report a kept cloud-init sudoers config
+  ansible.builtin.debug:
+    msg: >-
+      {{ _init_cloud_init_sudoers_path }} is kept: it is what gives
+      `{{ ansible_user }}` sudo. Add the user to the `sudo` group in `init_users`
+      to have the file removed.
+  when: not (_init_cloud_init_sudoers_removable | bool)

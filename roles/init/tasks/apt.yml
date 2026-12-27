@@ -2,6 +2,12 @@
 # Copyright © 2025 kogeler
 # SPDX-License-Identifier: Apache-2.0
 
+- name: init | apt | validate the repositories
+  ansible.builtin.include_tasks:
+    file: apt-validate.yml
+    apply:
+      tags: ['init', 'init-apt']
+
 - name: init | apt | check "{{ _init_apt_auto_upgrades_conf_path }}"
   ansible.builtin.stat:
     path: "{{ _init_apt_auto_upgrades_conf_path }}"
@@ -15,50 +21,31 @@
     backup: false
   when: _init_apt_auto_upgrades_conf_register.stat.exists
 
-- name: init | apt | add google-cloud-sdk packages to removal list
-  ansible.builtin.set_fact:
-    _init_packages_remove: "{{ _init_packages_remove + ['google-cloud-sdk', 'google-cloud-cli'] }}"
-  when: not (init_apt_google_cloud_sdk_enable | bool)
+# Before any apt call: apt refuses to work at all when two entries of one
+# repository have different keys.
+- name: init | apt | read repository files and keys
+  ansible.builtin.find:
+    paths:
+      - "{{ _init_apt_sources_dir }}"
+      - "{{ _init_apt_keyrings_dir }}"
+      - "{{ _init_apt_old_keyrings_dir }}"
+    file_type: any
+  register: _init_apt_files_register
 
-- name: init | apt | remove unnecessary packages
-  ansible.builtin.apt:
-    name: "{{ _init_packages_remove + init_packages_remove_extra }}"
-    update_cache: false
-    state: "absent"
-    purge: true
-    autoremove: true
-
-- name: init | apt | install dependencies
-  ansible.builtin.apt:
-    name:
-      - "gpg"
-      - "dirmngr"
-    update_cache: false
-  check_mode: false
-  changed_when: false
-
-- name: init | apt | add GPG key of GCP tools
-  ansible.builtin.apt_key:
-    id: "B53DC80D13EDEF05"
-    keyserver: keyserver.ubuntu.com
-    keyring: "/etc/apt/trusted.gpg.d/google-cloud-sdk.gpg"
-    state: present
-  when: init_apt_google_cloud_sdk_enable | bool
-
-- name: init | apt | add GPG key of xanmod
-  ansible.builtin.apt_key:
-    state: present
-    url: "{{ init_apt_xanmod_kernel_apt_gpg_url }}"
-    keyring: "/etc/apt/trusted.gpg.d/xanmod.gpg"
-  when: init_apt_xanmod_kernel_enable | bool
+- name: init | apt | remove absent repositories and files of older formats
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ _init_apt_repository_stale_files | intersect(_init_apt_files_register.files | map(attribute='path')) }}"
 
 - name: init | apt | remove unnecessary system configs in sources.list.d
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
   loop:
-    - "/etc/apt/sources.list.d/debian.sources"
-    - "/etc/apt/sources.list.d/non-free-firmware.list"
+    - "{{ _init_apt_sources_dir }}/debian.sources"
+    - "{{ _init_apt_sources_dir }}/non-free-firmware.list"
+  when: ansible_facts['distribution'] == 'Debian'
 
 - name: init | apt | copy base sources.list
   ansible.builtin.template:
@@ -69,43 +56,20 @@
     mode: "0644"
   when: ansible_facts['distribution'] == 'Debian'
 
-- name: init | apt | remove old google-cloud-sdk repository
-  ansible.builtin.file:
-    path: "/etc/apt/sources.list.d/gce_sdk.list"
-    state: absent
-  when: init_apt_google_cloud_sdk_enable | bool
+- name: init | apt | remove unnecessary packages
+  ansible.builtin.apt:
+    name: "{{ _init_packages_remove + init_packages_remove_extra }}"
+    update_cache: false
+    state: "absent"
+    purge: true
+    autoremove: true
 
-- name: init | apt | add google-cloud-sdk repository
-  ansible.builtin.apt_repository:
-    repo: >-
-      deb [signed-by=/etc/apt/trusted.gpg.d/google-cloud-sdk.gpg]
-      http://packages.cloud.google.com/apt cloud-sdk-{{ ansible_facts['distribution_release'] }} main
-    filename: "google-cloud-sdk"
-  when: init_apt_google_cloud_sdk_enable | bool
-
-- name: init | apt | remove old xanmod repository
-  ansible.builtin.file:
-    path: "/etc/apt/sources.list.d/xanmod.list"
-    state: absent
-  when: init_apt_xanmod_kernel_enable | bool
-
-- name: init | apt | add xanmod repository
-  ansible.builtin.apt_repository:
-    repo: "deb [signed-by=/etc/apt/trusted.gpg.d/xanmod.gpg] http://deb.xanmod.org releases main"
-    state: present
-    filename: "xanmod-kernel"
-  register: _init_add_xanmod_repo_register
-  when: init_apt_xanmod_kernel_enable | bool
-
-- name: init | apt | add xanmod kernel package
-  ansible.builtin.set_fact:
-    _init_packages: "{{ _init_packages + [init_apt_xanmod_kernel] }}"
-  when: init_apt_xanmod_kernel_enable | bool
-
-- name: init | apt | add google-cloud-sdk package
-  ansible.builtin.set_fact:
-    _init_packages: "{{ _init_packages + ['google-cloud-sdk'] }}"
-  when: init_apt_google_cloud_sdk_enable | bool
+- name: init | apt | repositories
+  ansible.builtin.include_tasks:
+    file: apt-repositories.yml
+    apply:
+      tags: ['init', 'init-apt']
+  when: _init_apt_repositories_present | length > 0
 
 - name: init | apt | update cache
   ansible.builtin.apt:
@@ -147,44 +111,44 @@
   register: _init_apt_reboot_required_file_register
   when: init_apt_reboot_if_required | bool
 
-- name: init | apt | get installed kernel versions
-  ansible.builtin.find:
-    paths: /lib/modules
-    file_type: directory
-  register: _init_apt_kernel_modules_register
+# The kernels in /boot: a leftover directory in /lib/modules is not one.
+- name: init | apt | list installed kernels
+  ansible.builtin.command:
+    argv: [linux-version, list]
+  register: _init_apt_kernels_register
+  changed_when: false
+  check_mode: false
+  ignore_errors: "{{ ansible_check_mode }}"
   when: init_apt_reboot_if_required | bool
 
-# version_sort (LooseVersion) crashes with "'<' not supported between instances
-# of 'int' and 'str'" on raw /lib/modules names whose components misalign by type
-# (stock amd64 vs meta/xanmod). Normalise to a bare X.Y.Z(-N) version first (as
-# apt-cleanup.yml does) so version_sort only ever sees type-consistent values.
-- name: init | apt | derive running and newest installed kernel versions
-  ansible.builtin.set_fact:
-    _init_apt_running_kernel_ver: >-
-      {{ ansible_facts['kernel']
-         | regex_replace('^([0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?).*$', '\1') }}
-    _init_apt_latest_kernel_ver: >-
-      {{ _init_apt_kernel_modules_register.files | map(attribute='path') | map('basename')
-         | select('match', '^[0-9]+\.[0-9]+\.[0-9]+')
-         | map('regex_replace', '^([0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?).*$', '\1')
-         | community.general.version_sort | last }}
-  when: init_apt_reboot_if_required | bool
+- name: init | apt | sort installed kernels
+  ansible.builtin.command:
+    argv: "{{ ['linux-version', 'sort'] + _init_apt_kernels_register.stdout_lines }}"
+  register: _init_apt_kernels_sorted_register
+  changed_when: false
+  check_mode: false
+  when:
+    - init_apt_reboot_if_required | bool
+    - _init_apt_kernels_register.stdout_lines | default([]) | length > 0
 
+# Full versions: two builds of one version are different kernels. No kernel in
+# /boot (a container) means nothing to boot into.
 - name: init | apt | determine if reboot is required
   ansible.builtin.set_fact:
+    _init_apt_newest_kernel: "{{ _init_apt_last_kernel }}"
     _init_apt_will_reboot: >-
-      {{
-        _init_apt_reboot_required_file_register.stat.exists or
-        (_init_apt_running_kernel_ver != _init_apt_latest_kernel_ver)
-      }}
+      {{ _init_apt_reboot_required_file_register.stat.exists
+         or _init_apt_last_kernel != ansible_facts['kernel'] }}
+  vars:
+    _init_apt_last_kernel: "{{ _init_apt_kernels_sorted_register.stdout_lines | default([ansible_facts['kernel']], true) | last }}"
   when: init_apt_reboot_if_required | bool
 
 - name: init | apt | reboot status
   ansible.builtin.debug:
     msg:
       - "reboot-required file exists: {{ _init_apt_reboot_required_file_register.stat.exists }}"
-      - "running kernel: {{ ansible_facts['kernel'] }} ({{ _init_apt_running_kernel_ver }})"
-      - "latest installed kernel: {{ _init_apt_latest_kernel_ver }}"
+      - "running kernel: {{ ansible_facts['kernel'] }}"
+      - "newest installed kernel: {{ _init_apt_newest_kernel }}"
       - "packages upgraded: {{ _init_apt_upgrade_register.changed | default(false) }}"
       - "packages installed: {{ _init_apt_install_packages_register.changed | default(false) }}"
       - "will reboot: {{ _init_apt_will_reboot | bool }}"

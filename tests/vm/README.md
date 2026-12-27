@@ -32,11 +32,23 @@ fresh VMs of all platforms at once.
    scenario makes that job longer, not the list of jobs.
 
 Hosts are named after the platforms: `debian13`, `ubuntu2604`, `debian12`.
-Playbooks use `hosts: all`. The harness config is merged first, then
+Playbooks use `hosts: all`. `ansible_user` is `vagrant`, tasks run as root
+(`become`). The harness config is merged first, then
 `molecule/shared/base.yml` if the role has one, then the scenario.
 
 Set `VM_MACHINES`, `VM_MEM_MB` or `VM_CPUS` before the `include` to change the
 defaults for a role. The images are the same for all roles.
+
+## Extend it
+
+The harness is shared. Mandatory for every change a role needs:
+
+- What a role misses is added here as a setting. No copy of the harness and no
+  workaround in the role.
+- The default keeps the behaviour of the other roles, and nothing here names a
+  role.
+- The setting goes into the tables below. The scenarios of all roles with
+  `ENABLE_VM` have to pass; CI runs them when `tests/vm/` changes.
 
 ## Use it in another repository
 
@@ -53,7 +65,7 @@ scenario (here: `.github/workflows/molecule.yml`).
 |---|---|
 | `<scenario>-vm-test` | Fresh VMs, the whole scenario, VMs removed on success and kept on failure |
 | `<scenario>-vm-up` | Start the VMs |
-| `<scenario>-vm-prepare`, `-converge`, `-idempotence`, `-verify` | One Molecule action on the running VMs |
+| `<scenario>-vm-prepare`, `-converge`, `-idempotence`, `-verify`, `-side-effect` | One Molecule action on the running VMs |
 | `<scenario>-vm-status` | Show the VMs |
 | `<scenario>-vm-destroy` | Remove them, also what an interrupted run left |
 | `vm-destroy` | The same for every scenario of the role |

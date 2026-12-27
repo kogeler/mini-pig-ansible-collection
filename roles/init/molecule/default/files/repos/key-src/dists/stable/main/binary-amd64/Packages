@@ -1,0 +1,11 @@
+Package: molecule-key-src
+Version: 1.0
+Architecture: all
+Maintainer: Molecule <root@localhost>
+Filename: pool/stable/molecule-key-src_1.0_all.deb
+Size: 526
+MD5sum: 0a793cda8afd0f72ee3d5248bd282e65
+SHA1: 4d07440978447a78a574460e55cd12c66a4b6d26
+SHA256: a29ef45f776ed98903234f78ea1cd866ff99fa1ff1f16f2a4a46585fd2787ac0
+Description: test package
+

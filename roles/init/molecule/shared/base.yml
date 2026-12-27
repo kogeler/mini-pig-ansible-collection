@@ -1,9 +1,7 @@
 ---
+# Merged on top of the VM harness config (tests/vm/base.yml).
 dependency:
   name: galaxy
-
-driver:
-  name: podman
 
 verifier:
   name: ansible
@@ -13,15 +11,23 @@ provisioner:
   options:
     D: true
   inventory:
-    host_vars:
-      molecule-init:
-        mp_driver: podman
+    group_vars:
+      all:
+        # Each scenario turns on the areas it covers.
+        init_flow_control_apt: false
+        init_flow_control_grub: false
+        init_flow_control_dns: false
+        init_flow_control_users: false
+        init_flow_control_time: false
+        init_flow_control_kernel: false
+        init_flow_control_sysctl: false
+        init_flow_control_hosts: false
+        init_flow_control_ssh: false
+        init_flow_control_mount: false
+        init_flow_control_s3: false
+        init_flow_control_logs: false
 
 ansible:
   cfg:
     defaults:
       callbacks_enabled: ansible.posix.profile_tasks
-  playbooks:
-    prepare: ../shared/prepare.yml
-    converge: ../shared/converge.yml
-    verify: ../shared/verify.yml

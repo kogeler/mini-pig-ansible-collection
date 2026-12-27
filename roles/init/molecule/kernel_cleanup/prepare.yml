@@ -1,0 +1,102 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - ../shared/vars/common.yml
+    - ../../vars/main.yml
+  tasks:
+    # -- The real system, while the real /boot is still there --------------------
+
+    # The Debian box sets this disk at first boot, but its services race for the
+    # debconf lock. Without the disk an upgrade of grub-pc fails.
+    - name: Preset the disk of grub-pc with the grub area of init
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+        tasks_from: grub
+
+    - name: Read installed packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    # A new real kernel does not fit into the small /boot.
+    - name: Hold the real kernel packages
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop: >-
+        {{ ansible_facts.packages.keys()
+           | select('match', '^linux-(image|headers|modules|main-modules|tools|virtual|generic)') }}
+
+    # Otherwise the role's own upgrade writes grub and initramfs files to it.
+    - name: Upgrade the system
+      ansible.builtin.apt:
+        upgrade: full
+        update_cache: true
+        autoremove: true
+
+    - name: Install the packages of the role and apt-ftparchive
+      ansible.builtin.apt:
+        name: "{{ _init_packages + ['apt-utils'] }}"
+        install_recommends: false
+
+    - name: Install a package the role removes
+      ansible.builtin.apt:
+        name: chrony
+
+    # -- The small /boot ---------------------------------------------------------
+
+    - name: Unmount the real /boot, nested mounts first
+      ansible.posix.mount:
+        path: "{{ item }}"
+        state: unmounted
+      loop: "{{ ansible_facts['mounts'] | map(attribute='mount') | select('match', '^/boot(/|$)') | sort(reverse=true) }}"
+
+    - name: Mount a small /boot
+      ansible.posix.mount:
+        path: /boot
+        src: tmpfs
+        fstype: tmpfs
+        opts: "size={{ molecule_init_boot_size }}"
+        state: ephemeral
+
+    # -- Dummy kernels -----------------------------------------------------------
+
+    - name: Let a dummy replace the real metapackage of the same name
+      ansible.builtin.dpkg_selections:
+        name: "{{ molecule_init_kernel_metapackage.name }}"
+        selection: install
+      when: molecule_init_kernel_metapackage.name in ansible_facts.packages
+
+    - name: Build dummy kernel packages
+      ansible.builtin.script:
+        cmd: >-
+          files/build_kernel.sh {{ molecule_init_kernel_repo }}
+          {{ item.image }} {{ item.version }} {{ item.metapackage | default('') }}
+      loop: "{{ molecule_init_kernels }}"
+      loop_control:
+        label: "{{ item.image }}"
+
+    - name: Index the dummy kernel repository
+      ansible.builtin.shell:
+        cmd: apt-ftparchive packages . > Packages
+        chdir: "{{ molecule_init_kernel_repo }}"
+        creates: "{{ molecule_init_kernel_repo }}/Packages"
+
+    - name: Add the dummy kernel repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/molecule-kernels.list
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          deb [trusted=yes] file:{{ molecule_init_kernel_repo }} ./
+
+    # Installed by name, so apt marks them manual and autoremove skips them.
+    - name: Install the accumulated kernels
+      ansible.builtin.apt:
+        name: >-
+          {{ molecule_init_kernels | selectattr('installed') | map(attribute='image') | list
+             + [molecule_init_kernel_metapackage.name ~ '=' ~ molecule_init_kernel_metapackage.installed] }}
+        state: present
+        update_cache: true

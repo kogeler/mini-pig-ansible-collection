@@ -1,0 +1,11 @@
+Package: molecule-spare
+Version: 1.0
+Architecture: all
+Maintainer: Molecule <root@localhost>
+Filename: pool/stable/molecule-spare_1.0_all.deb
+Size: 524
+MD5sum: 8c7b3031b52619b10fabec52055014a0
+SHA1: 7433794141120997f423a95f1e5c4aea88d7380f
+SHA256: 0045e6113e98365710d7c6455677d2698cd7141ea1f8c5d8a9a3f860cb3cec58
+Description: test package
+

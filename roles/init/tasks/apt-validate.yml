@@ -1,0 +1,94 @@
+---
+# Copyright © 2026 kogeler
+# SPDX-License-Identifier: Apache-2.0
+
+# Refuses a wrong init_apt_repositories_extra before anything changes. Works on
+# the user's list: an entry without a name would break the merged one.
+- name: init | apt | validate | the list
+  ansible.builtin.assert:
+    that:
+      - init_apt_repositories_extra is sequence
+      - init_apt_repositories_extra is not string
+      - init_apt_repositories_extra is not mapping
+      - init_apt_repositories_extra | reject('mapping') | list | length == 0
+    fail_msg: >-
+      `init_apt_repositories_extra` must be a list of mappings, got:
+      {{ init_apt_repositories_extra }}
+    quiet: true
+
+- name: init | apt | validate | names and states
+  ansible.builtin.assert:
+    that:
+      - item.name is defined
+      - item.name is string
+      - item.state | default('present') in ['present', 'absent']
+      - item.name is regex('^[^/]+\\Z')
+      - item.name is regex('^[a-z0-9][a-z0-9-]*\\Z') or item.state | default('present') == 'absent'
+      - item.name is not regex(_init_apt_repository_reserved_regex)
+      - init_apt_repositories_extra | selectattr('name', 'defined') | selectattr('name', 'equalto', item.name) | list | length == 1
+    fail_msg: >-
+      Invalid entry in `init_apt_repositories_extra`: {{ item }}. `state` is
+      present or absent. `name` is required and unique; it consists of lower-case
+      letters, digits and hyphens (with `state: absent` it is any file name).
+      `debian`, `ubuntu`, `debian-archive-*` and `ubuntu-keyring-*` belong to the
+      system.
+    quiet: true
+  loop: "{{ init_apt_repositories_extra }}"
+  loop_control:
+    label: "{{ item.name | default('<missing name>') }}"
+
+- name: init | apt | validate | fields
+  ansible.builtin.assert:
+    that:
+      - item.keys() | difference(_init_entry_fields) | length == 0
+    fail_msg: >-
+      Unknown fields in the entry `{{ item.name }}` of
+      `init_apt_repositories_extra`: {{ item.keys() | difference(_init_entry_fields) | join(', ') }}.
+      Allowed: {{ _init_entry_fields | join(', ') }}.
+    quiet: true
+  vars:
+    _init_entry_fields: "{{ _init_apt_repository_fields + _init_apt_repository_key_fields }}"
+  loop: "{{ init_apt_repositories_extra }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: init | apt | validate | addresses, suites and components
+  ansible.builtin.assert:
+    that:
+      - _init_entry_uris | length > 0
+      - _init_entry_suites | length > 0
+      - _init_entry_components | length > 0 or _init_entry_flat_suites | length == _init_entry_suites | length
+      - _init_entry_components | length == 0 or _init_entry_flat_suites | length == 0
+    fail_msg: >-
+      Invalid entry `{{ item.name }}` of `init_apt_repositories_extra`: `uris`
+      and `suites` are required. `components` are required too, except for a flat
+      repository (every suite ends with `/`), which has none.
+    quiet: true
+  vars:
+    _init_entry_uris: "{{ [item.uris | default([])] | flatten | select | list }}"
+    _init_entry_suites: "{{ [item.suites | default([])] | flatten | select | list }}"
+    _init_entry_components: "{{ [item.components | default([])] | flatten | select | list }}"
+    _init_entry_flat_suites: "{{ _init_entry_suites | select('search', '/\\Z') | list }}"
+  loop: "{{ init_apt_repositories_extra }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'
+
+- name: init | apt | validate | keys
+  ansible.builtin.assert:
+    that:
+      - _init_entry_keys | length == 1
+      - item[_init_entry_keys[0]] is string
+      - item[_init_entry_keys[0]] is regex(_init_apt_repository_key_regexes[_init_entry_keys[0]])
+    fail_msg: >-
+      Invalid key of the entry `{{ item.name }}` of `init_apt_repositories_extra`.
+      Exactly one is required: `key_url` (an address), `key_text` (an ASCII-armored
+      key), `key_src` (a file on the controller, `.asc` or `.gpg`) or `key_path`
+      (an absolute path on the host).
+    quiet: true
+  vars:
+    _init_entry_keys: "{{ item.keys() | intersect(_init_apt_repository_key_fields) | list }}"
+  loop: "{{ init_apt_repositories_extra }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'

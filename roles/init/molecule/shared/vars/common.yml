@@ -1,59 +1,79 @@
 ---
+# -- default -------------------------------------------------------------------
+
+# What prepare records for verify and side_effect.
+molecule_init_state_dir: /var/lib/molecule-init
+
+# files/repos of the scenario, served on the VM itself.
+molecule_init_repos_dir: /srv/molecule-repos
+molecule_init_repos_port: 8099
+molecule_init_repos_url: "http://127.0.0.1:{{ molecule_init_repos_port }}"
+
+molecule_init_key_path: /usr/local/share/keyrings/key-path.gpg
+
+# Each way to give a key and each kind of repository, on both systems.
+molecule_init_repositories:
+  - name: key-url
+    uris: ["{{ molecule_init_repos_url }}/key-url"]
+    suites: ["stable"]
+    components: ["main"]
+    key_url: "{{ molecule_init_repos_url }}/keys/key-url.asc"
+  - name: key-url-binary
+    uris: ["{{ molecule_init_repos_url }}/key-url-binary"]
+    suites: ["stable", "testing"]
+    components: ["main"]
+    architectures: ["amd64"]
+    key_url: "{{ molecule_init_repos_url }}/keys/key-url-binary.gpg"
+  - name: key-url-misnamed
+    uris: ["{{ molecule_init_repos_url }}/key-url-misnamed"]
+    suites: ["stable"]
+    components: ["main"]
+    key_url: "{{ molecule_init_repos_url }}/keys/key-url-misnamed.gpg"
+  - name: key-text
+    uris: ["{{ molecule_init_repos_url }}/key-text"]
+    suites: ["./"]
+    key_text: "{{ lookup('file', playbook_dir ~ '/files/repos/keys/key-text.asc') }}"
+  - name: key-src
+    types: ["deb", "deb-src"]
+    uris: ["{{ molecule_init_repos_url }}/key-src"]
+    suites: ["stable"]
+    components: ["main"]
+    key_src: "{{ playbook_dir }}/files/repos/keys/key-src.asc"
+  - name: key-path
+    uris: ["{{ molecule_init_repos_url }}/key-path"]
+    suites: ["stable"]
+    components: ["main"]
+    key_path: "{{ molecule_init_key_path }}"
+
+molecule_init_repositories_packages:
+  - molecule-key-url
+  - molecule-key-url-binary
+  - molecule-key-url-binary-testing
+  - molecule-key-url-misnamed
+  - molecule-key-text
+  - molecule-key-src
+  - molecule-key-path
+
+# Repository files of the role before 1.7.0, all in sources.list.d.
+molecule_init_old_repositories:
+  - {name: xanmod, key: xanmod}
+  - {name: xanmod-kernel, key: xanmod}
+  - {name: google-cloud-sdk, key: google-cloud-sdk}
+  - {name: gce_sdk, key: google-cloud-sdk}
+
+molecule_init_user: operator1
+molecule_init_user_key: "{{ molecule_init_state_dir }}/user_key"
+
+# -- kernel_cleanup ------------------------------------------------------------
+
 molecule_init_kernel_repo: /srv/molecule-kernels
 
 # Nine 4 MiB kernels fit, a tenth does not: without the cleanup before the
 # package install the role runs out of space.
 molecule_init_boot_size: 38m
 
-molecule_init_running_kernel: "92.1.13+deb13-amd64"
-
-# A new backports kernel and an old one that is still pinned.
-molecule_init_packages_extra:
-  - "linux-image-92.3.4+deb13-amd64"
-  - "linux-image-92.0.13+deb13-amd64"
-
-# Dummy kernels, versioned like the real ones but newer than anything in Debian.
-# `installed`: present before the role runs. `kept`: expected after it.
-molecule_init_kernels:
-  # Distro: the full upgrade pulls in the last one through the metapackage.
-  - image: "linux-image-90.12.107+deb13-amd64"
-    version: "90.12.107-1"
-    installed: true
-    kept: false
-  - image: "linux-image-90.12.117+deb13-amd64"
-    version: "90.12.117-1"
-    metapackage: linux-image-amd64
-    installed: true
-    kept: true
-  - image: "linux-image-90.12.122+deb13-amd64"
-    version: "90.12.122-1"
-    metapackage: linux-image-amd64
-    installed: false
-    kept: true
-
-  # Backports: every kernel is on its own X.Y line.
-  - image: "linux-image-91.18.15+deb13-amd64"
-    version: "91.18.15-1~bpo13+1"
-    installed: true
-    kept: false
-  - image: "linux-image-92.0.13+deb13-amd64"
-    version: "92.0.13-1~bpo13+1"
-    installed: true
-    kept: true
-  - image: "linux-image-92.1.13+deb13-amd64"
-    version: "92.1.13-1~bpo13+1"
-    installed: true
-    kept: true
-  - image: "linux-image-92.2.12+deb13-amd64"
-    version: "92.2.12-1~bpo13+1"
-    installed: true
-    kept: true
-  - image: "linux-image-92.3.4+deb13-amd64"
-    version: "92.3.4-1~bpo13+1"
-    installed: false
-    kept: true
-
-  # Third-party repository with prefixed package names.
+# A third-party repository with prefixed package names, the same everywhere.
+molecule_init_kernels_acme:
   - image: "acme-linux-image-92.1.7+acme1.r1.g0a1b2c3d4e5f-v3-amd64"
     version: "92.1.7-1+acme1.1"
     installed: true
@@ -66,3 +86,5 @@ molecule_init_kernels:
     version: "92.3.10-1+acme1.4"
     installed: true
     kept: true
+
+molecule_init_kernels: "{{ molecule_init_kernels_distro + molecule_init_kernels_acme }}"

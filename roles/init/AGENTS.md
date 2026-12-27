@@ -5,17 +5,18 @@ Context for AI agents working on `roles/init`, for **any** kind of task
 apply, refactoring, etc.). It describes what the role is, how it's laid out,
 the per-area behaviour and its variables, the conventions to follow, and the
 handful of non-obvious gotchas — including the handler/reboot ordering, which
-is easy to break but is only one part of the role.
+is easy to break but is only one part of the role. For users the role has
+`README.md`: the repository list, the reboot, sudo.
 
 ## What this role does
 
 `roles/init` is the baseline host-bootstrap role for mini-pig deployments
-(Debian, primarily bookworm/trixie). It takes a freshly-provisioned host to a
+(Debian, primarily bookworm/trixie, and Ubuntu). It takes a freshly-provisioned host to a
 known baseline. The sub-areas are mostly independent:
 
 - **grub** — preset grub-pc install device (BIOS hosts)
-- **apt** — APT sources, package install/remove, optional full upgrade,
-  reboot-required detection
+- **apt** — base sources, third-party repositories from one list, package
+  install/remove, optional full upgrade, reboot-required detection
 - **dns** — DNS-over-TLS via systemd-resolved
 - **users** — passwordless sudo, managed users + keys, root password/keys
 - **time** — timezone + systemd-timesyncd NTP
@@ -32,8 +33,9 @@ known baseline. The sub-areas are mostly independent:
 - `defaults/main.yml` — all user-facing `init_*` variables (every
   `init_flow_control_<area>` defaults `true`).
 - `vars/main.yml` — internal constants: `_init_packages` (install set),
-  `_init_packages_remove`, config paths, `_init_sysctl_parameters`,
-  `_init_grub_bios_boot_part_guid`.
+  `_init_packages_remove`, the repositories of the role itself
+  (`_init_apt_repositories`) and what is derived from the merged list, config
+  paths, `_init_sysctl_parameters`, `_init_grub_bios_boot_part_guid`.
 - `tasks/main.yml` — dispatcher: one `include_tasks` per area, each gated by
   `when: init_flow_control_<area> | bool` and tagged `['init', 'init-<area>']`
   (so you can run a single area with `--tags init-<area>`).
@@ -46,7 +48,8 @@ Conventions to keep when editing:
 - User-facing vars are `init_*`; internal facts/registers are `_init_*`.
 - Prefer native/collection modules over `shell`/`command` (collection-wide
   rule). The few surviving `command`/`shell` uses (`update-grub`,
-  `btrfs filesystem resize`, `lsblk`) are where no native module fits.
+  `btrfs filesystem resize`, `lsblk`, `linux-version`, `apt-get update` of one
+  repository) are where no native module fits.
 - Keep template/comment "why"s terse (one line); long rationale goes here.
 - Tasks should stay idempotent; areas that intentionally use
   `changed_when: false` (e.g. `/etc/hosts` chattr toggles, `btrfs resize`,
@@ -86,15 +89,57 @@ the reboot may be notified — see below.
   `grub-pc/install_devices` via `debconf`. Manual override:
   `init_grub_install_devices`. UEFI hosts and hosts without `grub-pc` are
   skipped. **Unrelated to the kernel cmdline** (that's `kernel.yml`).
-- **apt.yml** — disables unattended-upgrade in `20auto-upgrades`; removes
-  `_init_packages_remove` + `init_packages_remove_extra` (purge+autoremove);
-  optional xanmod-kernel and google-cloud-sdk repos+keys; replaces Debian
-  `sources.list`; installs `_init_packages` + `init_packages_extra`
-  (`install_recommends: false`); `upgrade: full` only when `init_apt_upgrade`.
-  When `init_apt_reboot_if_required`, computes `_init_apt_will_reboot`
-  (true if `/var/run/reboot-required` exists OR running kernel != newest
-  installed). The actual reboot is deferred to a handler (see below).
-  Old-kernel purging lives in its own area (`apt-cleanup.yml`, below).
+- **apt.yml** — in this order, which matters:
+  1. `apt-validate.yml`: refuses a wrong `init_apt_repositories_extra` before
+     anything changes.
+  2. Disables unattended-upgrade in `20auto-upgrades`.
+  3. Removes repository files: absent entries, and older formats of present ones.
+     Before any apt call, because two entries of one repository with different
+     keys stop APT altogether (`Conflicting values set for option Signed-By`).
+  4. Debian only: replaces `sources.list`, removes `debian.sources` and
+     `non-free-firmware.list`. The base repositories are not entries of the list:
+     then they would have to be cut out of the stock file. Their key belongs to
+     `debian-archive-keyring`, the role does not touch it.
+  5. Removes `_init_packages_remove` + `init_packages_remove_extra`
+     (purge+autoremove).
+  6. `apt-repositories.yml` (below), only with present entries.
+  7. Updates the cache: before the first install, a fresh Debian image has no
+     index at all.
+  8. `apt-cleanup.yml`, install of `_init_packages` + `init_packages_extra`
+     (`install_recommends: false`), `upgrade: full` only when `init_apt_upgrade`.
+  9. With `init_apt_reboot_if_required` computes `_init_apt_will_reboot`: true if
+     `/var/run/reboot-required` exists or the running kernel is not the last of
+     `linux-version list` in the order of `linux-version sort`. That list comes
+     from `/boot`, so a leftover directory in `/lib/modules` does not count, and
+     the full names tell two builds of one version apart (`dkc13.r4`, `r5`).
+     `version_sort` fails on such names. The reboot is deferred to a handler (see
+     below).
+- **apt-repositories.yml** — repositories other than the base ones.
+  - **One list.** `_init_apt_repositories_all` = `_init_apt_repositories` (the
+    role's own, `vars/main.yml`; today only `state: absent` for what versions
+    before 1.7.0 created) + `init_apt_repositories_extra`. A user's entry replaces
+    the role's one of the same name. A repository that an optional feature of the
+    role needs would be a third part of the same expression, not tasks of its own.
+  - **Names.** The name is the file name. Limited to `[a-z0-9-]` for present
+    entries: `deb822_repository` maps other characters differently in different
+    ansible-core versions. Reserved names protect the systems' own files: the role
+    deletes `<name>.*` in `trusted.gpg.d`.
+  - **Keys** live in `/etc/apt/keyrings` (the place `sources.list(5)` gives to the
+    administrator) and are always referred to by path. `key_text` is written to a
+    file by the role, the module would put it into the `.sources`. For `key_url`
+    the module picks the extension by the content; that matters, APT 3.2 refuses a
+    text key named `.gpg` (Google serves one).
+  - **Check.** Every repository whose file or key changed gets an `apt-get update`
+    of its own with `APT::Update::Error-Mode=any`. Without it an address that does
+    not answer is only a warning, and so is a key that stopped to match while an
+    index exists; for a new repository with a wrong key the `apt` module retries
+    for 27 s and fails with an empty reason. A repository that fails is taken off
+    the host: otherwise the next run would see no change and skip the check. For
+    the same reason the check is in `always`: one repository whose key does not
+    download must not leave the others unchecked.
+  - `python3-debian` (needed by the module) is installed only when missing, and
+    only then the cache is updated first: a broken repository must not stop the
+    run before the tasks that repair it.
 - **apt-cleanup.yml** — gated on `init_apt_kernel_cleanup` (default true),
   runs twice: inside `apt.yml` before the install (a full `/boot` would fail
   the install, and a cleanup placed only after it would never run), and after
@@ -129,7 +174,13 @@ the reboot may be notified — see below.
   creates `init_users + init_users_extra` (groups appended, optional
   `ssh_keys` via exclusive `authorized_key`); sets root password
   (`init_root_password`, default `!` = login locked); removes root's
-  authorized_keys and the cloud-init sudoers drop-in.
+  authorized_keys. Then `90-cloud-init-users`:
+  - removed only if `ansible_user` is in the `sudo` group or the file does not
+    name them; otherwise it stays, with a message, or the role would lose its own
+    access half-way;
+  - `meta: reset_connection` comes first: classic sudo takes the groups from the
+    SSH session, so a group the role has just added does not work yet (sudo-rs on
+    Ubuntu reads the database). `when` has no effect on this task.
 - **time.yml** — sets `init_time_zone` (hwclock UTC); writes NTP /
   FallbackNTP into `timesyncd.conf` (notify `restart systemd-timesyncd`);
   `flush_handlers`; starts the service.
@@ -217,8 +268,8 @@ Defaults that change behaviour materially (`defaults/main.yml`):
   — data-disk mount; empty `init_block_dev` skips `mount.yml`.
 - `init_aws_access_key_id` / `init_aws_secret_access_key` — both required to
   run `s3.yml`.
-- `init_apt_xanmod_kernel_enable`, `init_apt_google_cloud_sdk_enable` —
-  optional repos.
+- `init_apt_repositories_extra` ([]) — third-party repositories, fields in
+  `README.md`.
 - `init_root_password` (`!`), `init_users` / `init_users_extra`.
 - `init_block_hosts_file` (true) — immutable `/etc/hosts`.
 - `init_sysctl_parameters`, `init_sysctl_conf_filename`.
@@ -226,21 +277,42 @@ Defaults that change behaviour materially (`defaults/main.yml`):
 
 ## Testing & linting
 
-The `default` molecule scenario covers the **apt area** only (`apt.yml` +
-`apt-cleanup.yml`): dummy kernels from three origins on a `/boot` too small for
-one more, plus sources, package sets and unattended-upgrades. Run it with
-`cd roles/init/molecule && make default-podman-test`.
+Molecule runs on virtual machines, Debian 13 and Ubuntu 26.04
+([`tests/vm/`](../../tests/vm/README.md)); a missing feature of the harness is
+added there, not worked around here. Areas are switched off in
+`molecule/shared/base.yml`, each scenario turns on what it covers:
 
-The scenario carries the `ENABLE_CI` marker, so CI lints the role and runs the
-scenario on every PR that touches it:
+```bash
+make -C roles/init/molecule default-vm-test
+make -C roles/init/molecule kernel_cleanup-vm-test
+```
+
+- **`default`** — the grub, apt and users areas on an image as it boots, with an
+  upgrade and a reboot.
+  - `prepare` never updates the APT cache: a role that installs before it updates
+    has to fail.
+  - The repositories are in `default/files/repos`, signed beforehand, and served
+    on the VM. `build_repos.sh` rebuilds them all. Each has its own key, so a
+    mixed-up key is noticed. Files of the old role point to addresses that do not
+    exist: `apt-get update` fails while one of them is left.
+  - Debian also gets the real DKC kernel, so the scenario needs its server.
+  - `side_effect` runs after `verify` and holds what changes the state again or
+    has to fail: invalid descriptions, foreign key, dead address, removal, a new
+    build of the running kernel, the sudo cases.
+- **`kernel_cleanup`** — `apt-cleanup.yml` with dummy kernels on a `/boot` too
+  small for one more. That `/boot` is a tmpfs: no reboot here, and no real kernel.
+  `prepare` therefore holds the real kernel packages and upgrades the system
+  before it mounts it.
+- The other areas have no tests. Validate them by reasoning or by a throwaway
+  playbook exercising the relevant Ansible mechanics (handler ordering,
+  `set_fact` + `changed_when` + `notify`, `register` of a skipped task, etc.).
+
+Both scenarios carry the `ENABLE_CI` marker, so CI lints the role and runs them
+in one job on every PR that touches it.
 
 - `ansible-lint` must stay at zero findings. Don't use `ignore_errors` to
   tolerate a missing service: use `failed_when: <register> is failed and
   <unit stat>.exists`, which still tries units shipped at another path.
-- Other areas have no converge/verify harness. Validate them by reasoning or by
-  a throwaway playbook exercising the relevant Ansible mechanics (handler
-  ordering, `set_fact` + `changed_when` + `notify`, `register` of a skipped
-  task, etc.).
 
 Lint command (activate the project's Ansible venv first — its path is in your
 local agent config, not in this repo):
