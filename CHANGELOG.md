@@ -4,6 +4,15 @@ Changes of the `kogeler.mini_pig` collection, all roles, newest first. For
 versions before 1.6.0 see the
 [merged pull requests](https://github.com/kogeler/mini-pig-ansible-collection/pulls?q=is%3Apr+is%3Amerged).
 
+## 1.8.0
+
+### `init`
+
+- Added `init_ca_certificates`: CAs the whole system trusts, as a list, for
+  internal services with a CA of their own. Area `ca`, tag `init-ca`, switch
+  `init_flow_control_ca`. Nothing changes for a host without the list. See the
+  [README](roles/init/README.md#cas-of-the-system) of the role.
+
 ## 1.7.0
 
 ### `init`

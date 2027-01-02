@@ -34,6 +34,14 @@
   when: (init_flow_control_apt | bool) and (init_apt_kernel_cleanup | bool)
   tags: ['init', 'init-apt', 'init-apt-cleanup']
 
+- name: init | ca
+  ansible.builtin.include_tasks:
+    file: ca.yml
+    apply:
+      tags: ['init', 'init-ca']
+  when: init_flow_control_ca | bool
+  tags: ['init', 'init-ca']
+
 - name: init | dns
   ansible.builtin.include_tasks:
     file: dns.yml

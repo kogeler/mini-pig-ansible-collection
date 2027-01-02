@@ -4,6 +4,7 @@
 
 init_flow_control_dns: true
 init_flow_control_apt: true
+init_flow_control_ca: true
 init_flow_control_grub: true
 init_flow_control_users: true
 init_flow_control_time: true
@@ -61,6 +62,11 @@ init_apt_repositories_extra: []
 #    suites: ["stable"]
 #    components: ["main"]
 #    key_url: "https://repo.example.com/key.asc"
+
+# CAs the whole system trusts, one certificate each. Fields are in README.md.
+init_ca_certificates: []
+#  - name: "example"
+#    cert_src: "files/example-ca.crt"
 
 init_cmdline_linux: ""
 

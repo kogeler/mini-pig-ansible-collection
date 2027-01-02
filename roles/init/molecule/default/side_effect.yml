@@ -200,6 +200,75 @@
       vars:
         absent_names: [xanmod]
 
+# -- CAs -------------------------------------------------------------------------
+
+- name: CAs
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - ../shared/vars/common.yml
+    - vars/invalid_ca_certificates.yml
+  vars:
+    init_flow_control_ca: true
+  tasks:
+    - name: Refuse invalid descriptions
+      ansible.builtin.include_tasks: tasks/invalid_ca_certificates.yml
+      loop: "{{ molecule_init_invalid_ca_certificates }}"
+      loop_control:
+        loop_var: invalid
+        label: "{{ invalid.case }}"
+
+    - name: Check that nothing changed
+      ansible.builtin.include_tasks: tasks/ca_trust.yml
+      vars:
+        trusted: [text, src]
+        untrusted: [renewed]
+
+    # The name stays, so the system tool sees no added file.
+    - name: Renew one CA and remove the other
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        init_ca_certificates:
+          - {name: ca-text, cert_src: "{{ playbook_dir }}/files/ca/renewed.crt"}
+          - {name: ca-src, state: absent}
+
+    - name: Check the store
+      ansible.builtin.include_tasks: tasks/ca_trust.yml
+      vars:
+        trusted: [renewed]
+        untrusted: [text, src]
+
+    # It passes the validation of the list, OpenSSL refuses it on the host.
+    - name: A broken certificate next to a good one
+      block:
+        - name: Apply the role
+          ansible.builtin.include_role:
+            name: kogeler.mini_pig.init
+          vars:
+            init_ca_certificates:
+              - {name: ca-src, cert_src: "{{ playbook_dir }}/files/ca/src.crt"}
+              - name: broken
+                cert_text: |
+                  -----BEGIN CERTIFICATE-----
+                  AAAA
+                  -----END CERTIFICATE-----
+
+        - name: Fail if the role accepted it
+          ansible.builtin.fail:
+            msg: the role accepted a broken certificate
+      rescue:
+        - name: Check that it failed at the copy
+          ansible.builtin.assert:
+            that:
+              - "'copy certificates' in ansible_failed_task.name"
+
+    - name: Check that the good one is in the store
+      ansible.builtin.include_tasks: tasks/ca_trust.yml
+      vars:
+        trusted: [renewed, src]
+        untrusted: [text]
+
 # -- Reboot ----------------------------------------------------------------------
 
 # Debian gets a copy of the running DKC kernel under the name of a later build.

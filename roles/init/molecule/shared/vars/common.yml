@@ -61,6 +61,13 @@ molecule_init_old_repositories:
   - {name: google-cloud-sdk, key: google-cloud-sdk}
   - {name: gce_sdk, key: google-cloud-sdk}
 
+# Both ways to give a certificate.
+molecule_init_ca_certificates:
+  - name: ca-text
+    cert_text: "{{ lookup('file', playbook_dir ~ '/files/ca/text.crt') }}"
+  - name: ca-src
+    cert_src: "{{ playbook_dir }}/files/ca/src.crt"
+
 molecule_init_user: operator1
 molecule_init_user_key: "{{ molecule_init_state_dir }}/user_key"
 

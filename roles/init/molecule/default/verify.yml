@@ -116,6 +116,14 @@
         - /etc/apt/sources.list.d/ubuntu.sources
       when: ansible_facts['distribution'] == 'Ubuntu'
 
+    # -- CAs ---------------------------------------------------------------------
+
+    - name: Check that the system trusts the CAs
+      ansible.builtin.include_tasks: tasks/ca_trust.yml
+      vars:
+        trusted: [text, src]
+        untrusted: [renewed]
+
     # -- Packages ----------------------------------------------------------------
 
     - name: Read installed packages
