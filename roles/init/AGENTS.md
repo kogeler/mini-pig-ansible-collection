@@ -6,7 +6,7 @@ apply, refactoring, etc.). It describes what the role is, how it's laid out,
 the per-area behaviour and its variables, the conventions to follow, and the
 handful of non-obvious gotchas — including the handler/reboot ordering, which
 is easy to break but is only one part of the role. For users the role has
-`README.md`: the repository list, the reboot, sudo.
+`README.md`: the repository list, CAs, the reboot, sudo.
 
 ## What this role does
 
@@ -17,6 +17,7 @@ known baseline. The sub-areas are mostly independent:
 - **grub** — preset grub-pc install device (BIOS hosts)
 - **apt** — base sources, third-party repositories from one list, package
   install/remove, optional full upgrade, reboot-required detection
+- **ca** — CAs of the system store, next to those of the distribution
 - **dns** — DNS-over-TLS via systemd-resolved
 - **users** — passwordless sudo, managed users + keys, root password/keys
 - **time** — timezone + systemd-timesyncd NTP
@@ -63,19 +64,20 @@ Conventions to keep when editing:
 | 1 | `grub.yml` | also tagged `init-apt` (it touches dpkg/debconf state). |
 | 2 | `apt.yml` | includes `apt-cleanup.yml` right before the package install. |
 | 3 | `apt-cleanup.yml` | second pass, after the upgrade; only when `init_apt_kernel_cleanup`; tagged `init-apt` + `init-apt-cleanup`. |
-| 4 | `dns.yml` | ends with `meta: flush_handlers`. |
-| 5 | `users.yml` | |
-| 6 | `time.yml` | ends with `meta: flush_handlers`. |
-| 7 | `kernel.yml` | |
-| 8 | `sysctl.yml` | |
-| 9 | `hosts.yml` | |
-| 10 | `ssh.yml` | |
-| 11 | `mount.yml` | only when `init_block_dev != ''`. |
-| 12 | `s3.yml` | only when both AWS keys are set. |
-| 13 | `logs.yml` | |
-| 14 | reboot decision task | notifies `reboot host` (see Handlers & reboot). |
+| 4 | `ca.yml` | after `apt.yml`: its package needs an APT index. |
+| 5 | `dns.yml` | ends with `meta: flush_handlers`. |
+| 6 | `users.yml` | |
+| 7 | `time.yml` | ends with `meta: flush_handlers`. |
+| 8 | `kernel.yml` | |
+| 9 | `sysctl.yml` | |
+| 10 | `hosts.yml` | |
+| 11 | `ssh.yml` | |
+| 12 | `mount.yml` | only when `init_block_dev != ''`. |
+| 13 | `s3.yml` | only when both AWS keys are set. |
+| 14 | `logs.yml` | |
+| 15 | reboot decision task | notifies `reboot host` (see Handlers & reboot). |
 
-The two `meta: flush_handlers` (dns step 4, time step 6) start
+The two `meta: flush_handlers` (dns step 5, time step 7) start
 systemd-resolved / systemd-timesyncd within the run. They also constrain when
 the reboot may be notified — see below.
 
@@ -165,6 +167,17 @@ the reboot may be notified — see below.
     frees their slot in advance.
   - An `assert` guard fails the run if the purge set ever targets the running
     kernel.
+- **ca.yml** — `init_ca_certificates`, one file per entry in
+  `/usr/local/share/ca-certificates`, then `update-ca-certificates`.
+  - Validates the list first. One certificate per file: the system tool skips a
+    file with more. `validate` of the copy parses it, or a broken one would go
+    into the bundle.
+  - The store is updated by a task in `always`, not by a handler: later roles may
+    need the CA at once, and a broken entry must not keep the good ones, copied
+    before it, out of the store for good.
+  - `--fresh`, because without it the tool counts only added and removed files. A
+    renewed certificate under the same name gets into the bundle, but its hash
+    link keeps the old name, and OpenSSL does not find it by the directory.
 - **dns.yml** — installs a dhclient hook to stop DHCP from rewriting DNS;
   ensures `systemd-resolved`; renders the DNS-over-TLS drop-in from
   `init_resolved_dns` (notify `restart systemd-resolved`); points
@@ -227,9 +240,9 @@ Two facts about handlers drive the reboot design:
    (and everything else). Keep it last; if you add a handler, put it before
    `reboot host`.
 2. **A notified handler fires at the next `meta: flush_handlers` or at
-   end-of-play.** Because `dns.yml` (step 4) and `time.yml` (step 6) flush,
-   the reboot must only be *notified after step 6*, or it would fire mid-play
-   before `kernel.yml` (step 7) rewrote the cmdline / `grub.cfg`.
+   end-of-play.** Because `dns.yml` (step 5) and `time.yml` (step 7) flush,
+   the reboot must only be *notified after step 7*, or it would fire mid-play
+   before `kernel.yml` (step 8) rewrote the cmdline / `grub.cfg`.
 
 So the reboot is notified from a **single** decision task at the end of
 `tasks/main.yml` that aggregates both triggers — APT
@@ -270,6 +283,7 @@ Defaults that change behaviour materially (`defaults/main.yml`):
   run `s3.yml`.
 - `init_apt_repositories_extra` ([]) — third-party repositories, fields in
   `README.md`.
+- `init_ca_certificates` ([]) — CAs for the system store, fields in `README.md`.
 - `init_root_password` (`!`), `init_users` / `init_users_extra`.
 - `init_block_hosts_file` (true) — immutable `/etc/hosts`.
 - `init_sysctl_parameters`, `init_sysctl_conf_filename`.
@@ -287,18 +301,21 @@ make -C roles/init/molecule default-vm-test
 make -C roles/init/molecule kernel_cleanup-vm-test
 ```
 
-- **`default`** — the grub, apt and users areas on an image as it boots, with an
-  upgrade and a reboot.
+- **`default`** — the grub, apt, ca and users areas on an image as it boots, with
+  an upgrade and a reboot.
   - `prepare` never updates the APT cache: a role that installs before it updates
     has to fail.
   - The repositories are in `default/files/repos`, signed beforehand, and served
     on the VM. `build_repos.sh` rebuilds them all. Each has its own key, so a
     mixed-up key is noticed. Files of the old role point to addresses that do not
     exist: `apt-get update` fails while one of them is left.
+  - The CAs are in `default/files/ca`, their keys are thrown away: a certificate
+    signed by itself verifies as soon as the store has it. `build_ca.sh` makes
+    others. Both ways to the store are checked, the bundle and the hash links.
   - Debian also gets the real DKC kernel, so the scenario needs its server.
   - `side_effect` runs after `verify` and holds what changes the state again or
-    has to fail: invalid descriptions, foreign key, dead address, removal, a new
-    build of the running kernel, the sudo cases.
+    has to fail: invalid descriptions, foreign key, dead address, removal, CAs
+    that change, break and go, a new build of the running kernel, the sudo cases.
 - **`kernel_cleanup`** — `apt-cleanup.yml` with dummy kernels on a `/boot` too
   small for one more. That `/boot` is a tmpfs: no reboot here, and no real kernel.
   `prepare` therefore holds the real kernel packages and upgrades the system

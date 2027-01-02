@@ -15,6 +15,7 @@ provisioner:
       all:
         # Each scenario turns on the areas it covers.
         init_flow_control_apt: false
+        init_flow_control_ca: false
         init_flow_control_grub: false
         init_flow_control_dns: false
         init_flow_control_users: false

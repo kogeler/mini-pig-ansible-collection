@@ -10,17 +10,19 @@
         src: "{{ molecule_init_user_key }}.pub"
       register: _user_key
 
-    - name: Apply the grub, apt and users areas of init
+    - name: Apply the grub, apt, ca and users areas of init
       ansible.builtin.include_role:
         name: kogeler.mini_pig.init
       vars:
         init_flow_control_grub: true
         init_flow_control_apt: true
+        init_flow_control_ca: true
         init_flow_control_users: true
         init_apt_upgrade: true
         init_apt_reboot_if_required: true
         init_apt_repositories_extra: "{{ molecule_init_repositories + molecule_init_host_repositories }}"
         init_packages_extra: "{{ molecule_init_repositories_packages + molecule_init_host_packages }}"
+        init_ca_certificates: "{{ molecule_init_ca_certificates }}"
         init_users:
           - name: "{{ molecule_init_user }}"
             groups: ["sudo"]

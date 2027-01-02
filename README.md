@@ -30,7 +30,7 @@ Target OS: Debian / Ubuntu. Container workloads run under **Podman + systemd** (
 
 | Role | What it does |
 | --- | --- |
-| [`init`](roles/init) | Base OS bootstrap: apt (third-party repositories, upgrades, old kernels, reboot), DNS, users, time sync, kernel sysctls, SSH hardening, S3 mounts, log forwarding. |
+| [`init`](roles/init) | Base OS bootstrap: apt (third-party repositories, upgrades, old kernels, reboot), CAs of the system, DNS, users, time sync, kernel sysctls, SSH hardening, S3 mounts, log forwarding. |
 | [`scw_k8s_kosmos_agent`](roles/scw_k8s_kosmos_agent) | Joins a node to a Scaleway Kosmos-managed Kubernetes cluster. |
 
 ## Requirements

@@ -1,0 +1,92 @@
+---
+# Copyright © 2027 kogeler
+# SPDX-License-Identifier: Apache-2.0
+
+# Refuses a wrong init_ca_certificates before anything changes.
+- name: init | ca | validate | the list
+  ansible.builtin.assert:
+    that:
+      - init_ca_certificates is sequence
+      - init_ca_certificates is not string
+      - init_ca_certificates is not mapping
+      - init_ca_certificates | reject('mapping') | list | length == 0
+    fail_msg: >-
+      `init_ca_certificates` must be a list of mappings, got:
+      {{ init_ca_certificates }}
+    quiet: true
+
+- name: init | ca | validate | entries
+  ansible.builtin.assert:
+    that:
+      - item.name is defined
+      - item.name is string
+      - item.name is regex('^[a-z0-9][a-z0-9-]*\\Z')
+      - item.state | default('present') in ['present', 'absent']
+      - item.keys() | difference(_init_ca_fields) | length == 0
+      - init_ca_certificates | selectattr('name', 'defined') | selectattr('name', 'equalto', item.name) | list | length == 1
+      - item.keys() | intersect(_init_ca_source_fields) | list | length == 1 or item.state | default('present') == 'absent'
+    fail_msg: >-
+      Invalid entry in `init_ca_certificates`: {{ item.name | default('<missing name>') }}.
+      `name` is required and unique; it consists of lower-case letters, digits and
+      hyphens. `state` is present or absent. A present entry has exactly one of
+      `cert_text` and `cert_src`. Allowed fields: {{ _init_ca_fields | join(', ') }}.
+    quiet: true
+  loop: "{{ init_ca_certificates }}"
+  loop_control:
+    label: "{{ item.name | default('<missing name>') }}"
+
+# update-ca-certificates skips a file with several certificates.
+- name: init | ca | validate | certificates
+  ansible.builtin.assert:
+    that:
+      - _init_ca_text is string
+      - _init_ca_text | regex_findall('-----BEGIN CERTIFICATE-----') | length == 1
+      - _init_ca_text | regex_findall('-----BEGIN ') | length == 1
+    fail_msg: >-
+      The entry `{{ item.name }}` of `init_ca_certificates` must hold exactly one
+      certificate in PEM format, and no private key. Make an entry of each.
+    quiet: true
+  loop: "{{ _init_ca_present }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: init | ca | ensure ca-certificates package is present
+  ansible.builtin.apt:
+    name: ca-certificates
+    state: present
+    install_recommends: false
+  when: _init_ca_present | length > 0
+
+- name: init | ca | install and remove certificates
+  block:
+    - name: init | ca | copy certificates
+      ansible.builtin.copy:
+        content: "{{ _init_ca_text | trim ~ '\n' }}"
+        dest: "{{ _init_ca_dir }}/{{ item.name }}.crt"
+        owner: root
+        group: root
+        mode: "0644"
+        validate: "openssl x509 -noout -in %s"
+      register: _init_ca_copied_register
+      loop: "{{ _init_ca_present }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: init | ca | remove certificates
+      ansible.builtin.file:
+        path: "{{ _init_ca_dir }}/{{ item.name }}.crt"
+        state: absent
+      register: _init_ca_removed_register
+      loop: "{{ init_ca_certificates | rejectattr('name', 'in', _init_ca_present | map(attribute='name') | list) | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+  # Also after an error: the next run sees no change in what was copied before it.
+  always:
+    # --fresh: a renewed certificate under an old name gets no hash link without it.
+    - name: init | ca | update the store of the system
+      ansible.builtin.command:
+        argv: [update-ca-certificates, --fresh]
+      changed_when: true
+      when: >-
+        (_init_ca_copied_register.results | default([]) + _init_ca_removed_register.results | default([]))
+        | selectattr('changed') | list | length > 0

@@ -5,7 +5,7 @@ kernel parameters, SSH. The role consists of areas, each with its own switch
 `init_flow_control_<area>` (all on by default) and tag `init-<area>`. All
 variables are in [`defaults/main.yml`](defaults/main.yml), the areas are
 described in [`AGENTS.md`](AGENTS.md). This file covers what needs more than a
-line: APT repositories, the reboot and the sudo rights of the Ansible user.
+line: APT repositories, CAs, the reboot and the sudo rights of the Ansible user.
 
 ## Requirements
 
@@ -121,6 +121,33 @@ entry, remove the old one by its name.
 
 The role removes the files of its own former xanmod and Google Cloud repositories
 unless the list has an entry with the same name.
+
+## CAs of the system
+
+`init_ca_certificates` adds CAs to the ones every program of the host trusts, on
+top of those of the distribution: a CA of your own for internal services, for
+example. Tag `init-ca`.
+
+```yaml
+init_ca_certificates:
+  - name: internal
+    cert_src: "files/internal-ca.crt"
+  - name: internal-old
+    state: absent
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `name` | yes | Name of the file on the host, `/usr/local/share/ca-certificates/<name>.crt`: lower-case letters, digits, hyphens. Unique |
+| one of `cert_text`, `cert_src` | yes | The certificate itself, or a file on the controller. PEM, one certificate, no private key |
+| `state` | | `present` (default) or `absent` |
+
+An entry that is only deleted from the list stays on the host. Programs read the
+store when they start: one that runs already has to be restarted. Containers and
+browsers have a store of their own and do not see this one.
+
+Whoever has the key of such a CA can pretend to be any site to this host, unless
+the CA is limited to its own names (X.509 name constraints).
 
 ## Reboot
 

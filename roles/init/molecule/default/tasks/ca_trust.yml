@@ -1,0 +1,31 @@
+---
+# The system trusts the CAs `trusted` of files/ca and none of `untrusted`, by the
+# bundle and by the hash links.
+- name: Copy the CAs to verify
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/files/ca/"
+    dest: "{{ molecule_init_state_dir }}/ca/"
+    owner: root
+    group: root
+    mode: "0600"
+    directory_mode: "0700"
+
+- name: Verify them against the store
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - verify
+      - "{{ item[1].none }}"
+      - "{{ item[1].use }}"
+      - "{{ item[1].path }}"
+      - "{{ molecule_init_state_dir }}/ca/{{ item[0] }}.crt"
+  register: _ca_verified
+  changed_when: false
+  failed_when: (_ca_verified.rc == 0) != (item[0] in trusted)
+  loop: >-
+    {{ (trusted + untrusted) | product([
+         {'none': '-no-CApath', 'use': '-CAfile', 'path': '/etc/ssl/certs/ca-certificates.crt'},
+         {'none': '-no-CAfile', 'use': '-CApath', 'path': '/etc/ssl/certs'},
+       ]) | list }}
+  loop_control:
+    label: "{{ item[0] }} {{ item[1].use }}"

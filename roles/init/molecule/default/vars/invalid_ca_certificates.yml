@@ -1,0 +1,38 @@
+---
+# Lists the role has to refuse before it changes anything.
+molecule_init_ca_renewed: "{{ lookup('file', playbook_dir ~ '/files/ca/renewed.crt') }}"
+
+molecule_init_invalid_ca_certificates:
+  - case: not a list
+    certificates: {name: renewed}
+  - case: a path instead of an entry
+    certificates: ["files/ca/renewed.crt"]
+  - case: no name
+    certificates: [{cert_text: "{{ molecule_init_ca_renewed }}"}]
+  - case: a path instead of a name
+    certificates: [{name: ../renewed, state: absent}]
+  - case: a name with the extension
+    certificates: [{name: renewed.crt, cert_text: "{{ molecule_init_ca_renewed }}"}]
+  - case: the same name twice
+    certificates:
+      - {name: renewed, cert_text: "{{ molecule_init_ca_renewed }}"}
+      - {name: renewed, state: absent}
+  - case: an unknown state
+    certificates: [{name: renewed, state: disabled, cert_text: "{{ molecule_init_ca_renewed }}"}]
+  - case: an unknown field
+    certificates: [{name: renewed, cert_path: /renewed.crt, cert_text: "{{ molecule_init_ca_renewed }}"}]
+  - case: no certificate
+    certificates: [{name: renewed}]
+  - case: two sources
+    certificates:
+      - name: renewed
+        cert_text: "{{ molecule_init_ca_renewed }}"
+        cert_src: "{{ playbook_dir }}/files/ca/renewed.crt"
+  - case: two certificates in one entry
+    certificates: [{name: renewed, cert_text: "{{ molecule_init_ca_renewed }}\n{{ molecule_init_ca_renewed }}"}]
+  - case: a private key next to the certificate
+    certificates:
+      - name: renewed
+        cert_text: "{{ molecule_init_ca_renewed }}\n-----BEGIN PRIVATE KEY-----"
+  - case: no PEM
+    certificates: [{name: renewed, cert_text: "renewed"}]

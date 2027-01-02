@@ -1,0 +1,20 @@
+---
+# Validation must refuse `invalid`, an entry of molecule_init_invalid_ca_certificates.
+- name: "Invalid: {{ invalid.case }}"
+  block:
+    - name: "Invalid: apply the role - {{ invalid.case }}"
+      ansible.builtin.include_role:
+        name: kogeler.mini_pig.init
+      vars:
+        init_ca_certificates: "{{ invalid.certificates }}"
+
+    - name: "Invalid: accepted - {{ invalid.case }}"
+      ansible.builtin.fail:
+        msg: "validation accepted {{ invalid.certificates }}"
+  rescue:
+    # Any other failure would pass for a refusal.
+    - name: "Invalid: check that validation refused it - {{ invalid.case }}"
+      ansible.builtin.assert:
+        that:
+          - "'| validate |' in ansible_failed_task.name"
+        quiet: true

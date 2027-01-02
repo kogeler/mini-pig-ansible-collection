@@ -103,6 +103,16 @@ _init_apt_repository_key_fields: "{{ _init_apt_repository_key_regexes.keys() | l
 # The base files and the keys of the systems themselves.
 _init_apt_repository_reserved_regex: '^(debian|ubuntu|debian-archive-.*|ubuntu-keyring-.*)\Z'
 
+_init_ca_dir: "/usr/local/share/ca-certificates"
+_init_ca_source_fields: ["cert_text", "cert_src"]
+_init_ca_fields: "{{ ['name', 'state'] + _init_ca_source_fields }}"
+_init_ca_present: "{{ init_ca_certificates | rejectattr('name', 'in', _init_ca_absent_names) | list }}"
+_init_ca_absent_names: >-
+  {{ init_ca_certificates | selectattr('state', 'defined') | selectattr('state', 'equalto', 'absent')
+     | map(attribute='name') | list }}
+# For a loop over the present ones.
+_init_ca_text: "{{ item.cert_text if item.cert_text is defined else lookup('ansible.builtin.file', item.cert_src) }}"
+
 _init_timesyncd_conf_path: "/etc/systemd/timesyncd.conf"
 _init_timesyncd_unit_path: "/lib/systemd/system/systemd-timesyncd.service"
 
